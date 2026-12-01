@@ -128,7 +128,7 @@ let datos = @( "host": "127.0.0.1", "port": 80 );
 print datos["host"];
 ```
 
-Los ejemplos ejecutables de la versión actual están en `examples/`. Los bocetos que dependen de funciones todavía inexistentes (`read_file`, `write_file`, `exec`) se conservan en `prototypes/unsupported/` y no son programas ejecutables.
+Los ejemplos ejecutables de la versión actual están en `examples/`. La E/S disponible incluye `io_read_line()`, `fs_read(path)` y `fs_write(path, content)`. El acceso a filesystem requiere `HACKLANG_ALLOW_FS=1`; esta concesión no es un sandbox de rutas. Los prototipos que dependen de `exec` siguen aislados en `prototypes/unsupported/`.
 
 ## Cómo usar
 
@@ -196,7 +196,7 @@ Los dos presupuestos son independientes: hasta 256 MiB de capacidad de arenas y 
 
 ### Diagnósticos estructurados
 
-`--diagnostics-json` emite un array JSON. Cada elemento contiene `code` (identificador estable), `phase` (`lexing`, `parsing`, `type_check`, `lowering`, `native_codegen` o `runtime`), `severity` (`error` o `warning`), `message` y `range` (objeto con offsets/línea/columna o `null`). Los errores del lexer, parser, lowering HIR, compilación nativa y evaluador Rust usan este formato cuando se solicita JSON. El evaluador Rust adjunta el rango de la sentencia que falla cuando se dispone del sidecar de spans; si no hay provenance, `range` es `null`. Los traps de ejecutables nativos también pueden emitirlo con `HACKLANG_DIAGNOSTICS=json ./programa`; su rango sigue siendo `null` hasta conservar provenance por nodo HIR. La salida textual tradicional se conserva por defecto.
+`--diagnostics-json` emite un array JSON. Cada elemento contiene `code` (identificador estable), `phase` (`lexing`, `parsing`, `type_check`, `lowering`, `native_codegen` o `runtime`), `severity` (`error` o `warning`), `message` y `range` (objeto con offsets/línea/columna o `null`). Los errores del lexer, parser, lowering HIR, compilación nativa y evaluador Rust usan este formato cuando se solicita JSON. El evaluador Rust adjunta el rango de la sentencia que falla cuando se dispone del sidecar de spans; si no hay provenance, `range` es `null`. Los traps de ejecutables nativos también pueden emitirlo con `HACKLANG_DIAGNOSTICS=json ./programa`; el runtime conserva provenance de sentencia y adjunta el rango cuando está disponible. La salida textual tradicional se conserva por defecto.
 
 Ejemplo de forma:
 
@@ -206,7 +206,7 @@ Ejemplo de forma:
     "code": "HL-LEX-001",
     "phase": "lexing",
     "severity": "error",
-    "message": "Carácter inesperado: ' El subconjunto nativo incluye números, booleanos, cadenas, variables, operadores, ternarios, `if`, `while`, `break`/`continue`, `print`, arrays, mapas, lectura y asignación indexada (también anidada) y `len(x)` para strings, arrays y mapas. Las llamadas directas y dinámicas a funciones/closures están soportadas, incluidas capturas, llamadas de orden superior y recursión. `len` es el builtin de colecciones implementado actualmente.
+    "message": "Carácter inesperado: ' El subconjunto nativo incluye números, booleanos, cadenas, variables, operadores, ternarios, `if`, `while`, `break`/`continue`, `print`, arrays, mapas, lectura y asignación indexada (también anidada) y `len(x)` para strings, arrays y mapas. Las llamadas directas y dinámicas a funciones/closures están soportadas, incluidas capturas, llamadas de orden superior y recursión. Los builtins de sistema disponibles son `io_read_line()`, `fs_read(path)` y `fs_write(path, content)`; `len(x)` sigue siendo el builtin de colecciones.
 
 Para generar el ejecutable optimizado `hl`:
 
@@ -265,7 +265,7 @@ La CLI dispone de `hl run`, `hl build` y `hl check`; `hl archivo.hl` sigue siend
 
 El backend admite literales, variables, operadores, control de flujo, arrays, mapas, indexación (incluida la de cadenas), `len(x)` y funciones/closures con cuerpos de expresión o bloque, parámetros, `return`, capturas compartidas mutables, llamadas de orden superior y recursión. HIR resuelve identificadores a `BindingId`, contiene el análisis de capturas y el plan lógico de almacenamiento; es la entrada del generador C.
 
-El runtime C usa valores etiquetados, arenas bump por ámbito/lane y slots físicos `HlFrame` para escalares. `MemoryPlan.scope_stacks` se materializa como lanes reutilizables; arrays y mapas se clonan recursivamente para preservar semántica de valor. Las llamadas crean entornos y frames de activación; los bindings capturados viven en celdas estables compartidas, incluso cuando escapan de la activación creadora. Un registro de frames activos y raíces temporales permite trazar celdas y closures, incluidas las anidadas en arrays/mapas, y recoger ciclos de closures inalcanzables. Es un recolector especializado para el grafo de celdas/closures, no un GC general de todos los objetos. La integración del plan de memoria es parcial: aún falta completar el análisis transitivo de escapes y demostrar todos los contratos de propiedad/liberación. Los errores fatales limpian los entornos activos y terminan con código 1. No se crea un parser ni un AST alternativo, y el checker estático no es requisito para compilar. Diseño y límites: [docs/NATIVE_COMPILER_DESIGN.md](docs/NATIVE_COMPILER_DESIGN.md).
+El runtime C usa valores etiquetados, arenas bump por ámbito/lane y slots físicos `HlFrame` para escalares. `MemoryPlan.scope_stacks` se materializa como lanes reutilizables; arrays y mapas se clonan recursivamente para preservar semántica de valor. Las llamadas crean entornos y frames de activación; los bindings capturados viven en celdas estables compartidas, incluso cuando escapan de la activación creadora. Un registro de frames activos y raíces temporales permite trazar celdas y closures, incluidas las anidadas en arrays/mapas, y recoger ciclos de closures inalcanzables. Es un recolector especializado para el grafo de celdas/closures, no un GC general de todos los objetos. El plan de memoria y el análisis de vida útil/escapes están implementados para el subconjunto nativo actual y cubiertos por pruebas diferenciales y ASan/UBSan. El recolector sigue siendo especializado para ciclos de celdas/closures, no un GC general. No reabrir este trabajo sin una regresión reproducible. Los errores fatales limpian los entornos activos y terminan con código 1. No se crea un parser ni un AST alternativo, y el checker estático no es requisito para compilar. Diseño y límites: [docs/NATIVE_COMPILER_DESIGN.md](docs/NATIVE_COMPILER_DESIGN.md).
 
 ## Metodología
 
@@ -423,7 +423,7 @@ El CLI se construye como el ejecutable `hl`. En desarrollo se invoca con `cargo 
 | **Evaluador** | ✅ Evaluación de expresiones, booleanos, sentencias, ámbitos léxicos y colecciones |
 | **Funciones** | ✅ Lambdas, closures léxicas, recursividad, llamadas de primera clase y aridad |
 | **Control de flujo** | ✅ `return`, `break` y `continue` |
-| **Memoria actual** | Rust: mark-and-sweep de entornos. C: arenas bump, slots de activación, celdas capturadas estables y tracing especializado de ciclos de closures/celdas. Integración parcial; escape analysis transitiva y propiedad general aún incompletas |
+| **Memoria actual** | Rust: mark-and-sweep de entornos. C: arenas bump, slots de activación, celdas capturadas estables y tracing especializado de ciclos de closures/celdas; plan de almacenamiento y análisis de escapes para el subconjunto nativo actual validados con pruebas y sanitizers |
 | **Análisis de tipos** | ✅ Primera pasada no bloqueante: tipos primitivos, retornos explícitos, arrays/mapas con tipos de elemento/clave/valor, indexación, asignaciones, operadores y aridad de llamadas |
 | **Compilador nativo** | Backend HIR→C con arrays, mapas, indexación, strings, `len`, funciones, closures, capturas, llamadas de orden superior y recursión. Paridad diferencial en expansión |
 | **Tests** | Tests Rust, ejecución de todos los ejemplos y smoke diferencial intérprete/nativo, incluida división por cero; falta ampliar la matriz de conformidad |

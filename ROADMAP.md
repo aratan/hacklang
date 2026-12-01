@@ -93,7 +93,7 @@ HackLang es un lenguaje de programación de propósito general. Debe permitir co
 Estado: consola implementada e integrada mediante [PR #51](https://github.com/aratan/hacklang/pull/51), squash `b0c75b9` (CI #1491 verde). Seguimiento del resto en [issue #48](https://github.com/aratan/hacklang/issues/48).
 
 - Consola: `io_read_line()` implementado e integrado en AST→HIR, checker, evaluador Rust y runtime C. Límite de 65.536 bytes, UTF-8, LF/CRLF, línea vacía, última línea sin LF y EOF explícito. Tests diferenciales de integración; CI #1491 verde.
-- Ficheros fase 1 en PR candidata `feat/stdlib-filesystem`: `fs_read(path)` y `fs_write(path, content)`, ambos con permiso explícito `HACKLANG_ALLOW_FS=1`, límite 1 MiB, rutas de hasta 4.096 bytes y paridad Rust/C. `fs_write` crea en exclusiva y no sobrescribe. CI y pruebas diferenciales pendientes de cierre.
+- Ficheros fase 1 integrados mediante [PR #52](https://github.com/aratan/hacklang/pull/52), squash `7f12238` (CI #1526 verde): `fs_read(path)` y `fs_write(path, content)`, ambos con permiso explícito `HACKLANG_ALLOW_FS=1`, límite 1 MiB, rutas de hasta 4.096 bytes y paridad Rust/C. `fs_write` crea en exclusiva y no sobrescribe. CI validó 337 tests unitarios, ejemplos y comparación intérprete/nativo.
 - Metadatos/listado (`fs_exists`, `fs_is_file`, `fs_is_dir`, `fs_list`) y sandbox real de rutas pendientes. La concesión actual habilita los permisos del proceso y no es un sandbox; no usar con código no confiable.
 - Argumentos de proceso y variables de entorno: pendientes.
 - Procesos: pendientes.

@@ -1,0 +1,103 @@
+name: Publish HackLang release
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and publish Linux x86_64
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Verify platform and version
+        id: metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "x86_64"
+          version="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "hl"))')"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+
+      - name: Skip if release already exists
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${{ steps.metadata.outputs.tag }}" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Test and build release binary
+        if: steps.existing.outputs.exists != 'true'
+        run: |
+          cargo test --locked
+          cargo build --release --locked
+          test -x target/release/hl
+
+      - name: Package Linux x86_64 distribution
+        if: steps.existing.outputs.exists != 'true'
+        env:
+          VERSION: ${{ steps.metadata.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          package="hacklang-${VERSION}-x86_64-unknown-linux-gnu"
+          root="dist/${package}"
+          mkdir -p "$root"
+          install -m 0755 target/release/hl "$root/hl"
+          cp README.md "$root/README.md"
+          cp -R examples "$root/examples"
+          cat > "$root/INSTALL.txt" <<'EOF'
+          HackLang binary distribution
+          Platform: Linux x86_64 (GNU/glibc)
+
+          Install:
+            tar -xzf hacklang-VERSION-x86_64-unknown-linux-gnu.tar.gz
+            sudo install -m 0755 hacklang-VERSION-x86_64-unknown-linux-gnu/hl /usr/local/bin/hl
+
+          Usage:
+            hl check examples/native_smoke.hl
+            hl run examples/native_smoke.hl
+            hl build examples/native_smoke.hl -o native-smoke
+            ./native-smoke
+
+          Requirements:
+          - hl run and hl check do not require a C compiler.
+          - hl build requires GCC or Clang available in PATH.
+          - This binary is built for Linux x86_64 with the GNU C library.
+          - Other operating systems and CPU architectures are not included in this release.
+          EOF
+          sed -i "s/VERSION/${VERSION}/g" "$root/INSTALL.txt"
+          archive="dist/${package}.tar.gz"
+          tar -C dist -czf "$archive" "$package"
+          sha256sum "$archive" > "${archive}.sha256"
+          printf '%s\n' "HackLang ${VERSION}" > dist/RELEASE_NOTES.txt
+          printf '%s\n' "" "First functional binary release." "" "Included artifact: ${package}.tar.gz" "" "Supported platform: Linux x86_64 (GNU/glibc)." "" "The hl build command requires GCC or Clang in PATH. hl run and hl check do not require a C compiler." "" "Windows, macOS and other CPU architectures are not provided in this release." >> dist/RELEASE_NOTES.txt
+
+      - name: Publish GitHub Release
+        if: steps.existing.outputs.exists != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.metadata.outputs.tag }}
+          VERSION: ${{ steps.metadata.outputs.version }}
+        run: |
+          gh release create "$TAG" \
+            "dist/hacklang-${VERSION}-x86_64-unknown-linux-gnu.tar.gz" \
+            "dist/hacklang-${VERSION}-x86_64-unknown-linux-gnu.tar.gz.sha256" \
+            --title "HackLang ${TAG}" \
+            --notes-file dist/RELEASE_NOTES.txt

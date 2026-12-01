@@ -882,11 +882,11 @@ static int hl_valid_utf8(const unsigned char *bytes, size_t length) {
 /* Read one bounded UTF-8 line. EOF is an explicit runtime error, not an empty string. */
 static HlValue hl_read_line(HlEnv *environment) {
     enum { HL_MAX_INPUT_LINE_BYTES = 64 * 1024 };
-    char buffer[HL_MAX_INPUT_LINE_BYTES + 1];
+    char buffer[HL_MAX_INPUT_LINE_BYTES + 2];
     size_t length = 0;
     int ch = EOF;
     while ((ch = fgetc(stdin)) != EOF && ch != '\\n') {
-        if (length == HL_MAX_INPUT_LINE_BYTES)
+        if (length == HL_MAX_INPUT_LINE_BYTES + 1)
             hl_fail(environment, "io_read_line(): la línea supera el límite de 65536 bytes");
         buffer[length++] = (char)ch;
     }
@@ -896,6 +896,8 @@ static HlValue hl_read_line(HlEnv *environment) {
     } else if (length > 0 && buffer[length - 1] == '\\r') {
         --length;
     }
+    if (length > HL_MAX_INPUT_LINE_BYTES)
+        hl_fail(environment, "io_read_line(): la línea supera el límite de 65536 bytes");
     if (!hl_valid_utf8((const unsigned char *)buffer, length))
         hl_fail(environment, "io_read_line(): la entrada no es UTF-8 válida");
     return hl_string_n(environment, buffer, length);

@@ -100,6 +100,9 @@ fn expression(
             expression(program, function, callee, captures)?;
             for arg in args { expression(program, function, arg, captures)?; }
         }
+        ExprKind::BuiltinCall { args, .. } => {
+            for arg in args { expression(program, function, arg, captures)?; }
+        }
         ExprKind::Builtin(_) | ExprKind::Number(_) | ExprKind::Bool(_) | ExprKind::String(_) | ExprKind::Closure(_) => {}
     }
     Ok(())

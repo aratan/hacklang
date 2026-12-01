@@ -595,21 +595,21 @@ impl Evaluator {
                         const MAX_INPUT_LINE_BYTES: usize = 64 * 1024;
                         let mut line = String::new();
                         let mut input = std::io::stdin().lock()
-                            .take((MAX_INPUT_LINE_BYTES + 1) as u64);
+                            .take((MAX_INPUT_LINE_BYTES + 3) as u64);
                         let bytes = input.read_line(&mut line)
                             .map_err(|error| format!("io_read_line(): error de lectura: {error}"))?;
                         if bytes == 0 {
                             return Err("io_read_line(): fin de entrada (EOF)".to_string());
                         }
-                        if bytes > MAX_INPUT_LINE_BYTES {
+                        if line.ends_with('\n') {
+                            line.pop();
+                            if line.ends_with('\r') { line.pop(); }
+                        }
+                        if line.len() > MAX_INPUT_LINE_BYTES {
                             return Err(format!(
                                 "io_read_line(): la línea supera el límite de {} bytes",
                                 MAX_INPUT_LINE_BYTES
                             ));
-                        }
-                        if line.ends_with('\n') {
-                            line.pop();
-                            if line.ends_with('\r') { line.pop(); }
                         }
                         return Ok(Value::String(line));
                     }

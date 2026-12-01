@@ -3,7 +3,7 @@
 //! This module is analysis-only: it does not allocate memory or change runtime
 //! semantics. Unknown lifetimes are promoted to an owned region, never shortened.
 
-use crate::hir::{BindingId, BinaryOp, ExprKind, Expression, FunctionId, Program, ScopeId, StmtId, StmtKind, Statement};
+use crate::hir::{Builtin, BindingId, BinaryOp, ExprKind, Expression, FunctionId, Program, ScopeId, StmtId, StmtKind, Statement};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -354,7 +354,7 @@ fn expr_uses(expr: &Expression, uses: &mut std::collections::HashSet<BindingId>)
             expr_uses(callee, uses);
             for arg in args { expr_uses(arg, uses); }
         }
-        ExprKind::Closure(_) | ExprKind::Number(_) | ExprKind::Bool(_) | ExprKind::String(_) => {}
+        ExprKind::Builtin(_) | ExprKind::Closure(_) | ExprKind::Number(_) | ExprKind::Bool(_) | ExprKind::String(_) => {}
     }
 }
 fn build_cfg_sequence(
@@ -580,6 +580,7 @@ fn is_dynamic_string(expr: &Expression, bindings: &HashMap<BindingId, StorageCla
         }
         ExprKind::Array(_) | ExprKind::Map(_) | ExprKind::Index { .. } => Some(true),
         ExprKind::Length(_) => Some(false),
+        ExprKind::Builtin(Builtin::IoReadLine) => Some(true),
         ExprKind::Closure(_) => Some(true),
         ExprKind::Call { .. } => None,
     }
@@ -664,7 +665,7 @@ fn collect_expr_usage(
             collect_expr_usage(callee, scope, usage, position, loop_touched);
             for arg in args { collect_expr_usage(arg, scope, usage, position, loop_touched); }
         }
-        ExprKind::Closure(_) | ExprKind::Number(_) | ExprKind::Bool(_) | ExprKind::String(_) => {}
+        ExprKind::Builtin(_) | ExprKind::Closure(_) | ExprKind::Number(_) | ExprKind::Bool(_) | ExprKind::String(_) => {}
     }
 }
 

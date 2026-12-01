@@ -50,8 +50,8 @@ La especificación completa del contrato semántico, runtime, backend y criterio
 - La asignación indexada parte de un binding raíz; el HIR y el runtime nativo admiten rutas anidadas como `a[0][1] = x`. Los mapas siguen usando pares ordenados y búsqueda lineal.
 - El comprobador estático es inicial y no bloqueante. Usa `unknown` para llamadas, parámetros y expresiones cuya información aún no puede deducir.
 - Los errores se propagan con `Result<T, String>` en Rust, pero el lenguaje todavía no ofrece un mecanismo propio y uniforme para capturarlos y recuperarse.
-- No hay módulos/imports ni biblioteca estándar de sistema/red.
-- No hay builtins de archivos (`read_file`, `write_file`) ni ejecución de procesos (`exec`). Los ejemplos históricos que los invocaban están aislados en `prototypes/unsupported/`; no son parte de la API disponible.
+- No hay módulos/imports. La biblioteca de sistema está en fase inicial: consola y lectura/creación limitada de ficheros están integradas; metadatos/listado, capacidades seguras, procesos y red siguen pendientes.
+- E/S de sistema disponible: `io_read_line()`, `fs_read(path)` y `fs_write(path, content)` en intérprete y ejecutable nativo. Filesystem requiere `HACKLANG_ALLOW_FS=1`, tiene límite de 1 MiB y no ofrece todavía sandbox de rutas. No hay ejecución de procesos (`exec`); los prototipos históricos siguen aislados en `prototypes/unsupported/`.
 - El conjunto `examples/*.hl` contiene programas compatibles y CI los ejecuta después de compilar y pasar los tests Rust.
 
 ## Objetivo de diseño

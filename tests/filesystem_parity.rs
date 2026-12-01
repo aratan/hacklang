@@ -117,6 +117,26 @@ fn filesystem_write_never_overwrites_an_existing_file() {
 }
 
 #[test]
+fn filesystem_read_accepts_exactly_one_mibibyte() {
+    let (directory, executable) = build_fixture(
+        "let content = fs_read(\"input.txt\"); print len(content);",
+        "fs_exact_limit",
+    );
+    fs::write(directory.join("input.txt"), vec![b'x'; MAX_FILE_BYTES])
+        .expect("seed exact-limit file");
+    let interpreter = run_interpreter(&directory, "fs_exact_limit.hl", true);
+    let native = run_native(&directory, &executable, true);
+    assert!(interpreter.status.success(), "interpreter failed: {}",
+        String::from_utf8_lossy(&interpreter.stderr));
+    assert!(native.status.success(), "native failed: {}",
+        String::from_utf8_lossy(&native.stderr));
+    let expected = interpreter_output(&interpreter.stdout);
+    assert_eq!(expected, "1048576\\n");
+    assert_eq!(String::from_utf8(native.stdout).unwrap(), expected);
+    fs::remove_dir_all(directory).expect("remove isolated test directory");
+}
+
+#[test]
 fn filesystem_read_rejects_oversized_and_invalid_utf8_files() {
     let (directory, executable) = build_fixture(
         "let content = fs_read(\"input.bin\"); print content;",

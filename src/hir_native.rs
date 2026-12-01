@@ -59,6 +59,8 @@ impl Generator {
         let v = self.temp();
         let rhs = match &e.kind {
             ExprKind::Builtin(Builtin::IoReadLine) => "hl_read_line(env)".to_string(),
+            ExprKind::Builtin(Builtin::FsRead | Builtin::FsWrite) =>
+                return Err("builtin filesystem sin argumentos HIR; se esperaba BuiltinCall".into()),
             ExprKind::BuiltinCall { builtin, args } => {
                 let values = args.iter().map(|arg| self.expr(p, arg, out)).collect::<Result<Vec<_>, _>>()?;
                 match builtin {

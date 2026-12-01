@@ -354,6 +354,7 @@ fn expr_uses(expr: &Expression, uses: &mut std::collections::HashSet<BindingId>)
             expr_uses(callee, uses);
             for arg in args { expr_uses(arg, uses); }
         }
+        ExprKind::BuiltinCall { args, .. } => for arg in args { expr_uses(arg, uses); },
         ExprKind::Builtin(_) | ExprKind::Closure(_) | ExprKind::Number(_) | ExprKind::Bool(_) | ExprKind::String(_) => {}
     }
 }
@@ -580,7 +581,10 @@ fn is_dynamic_string(expr: &Expression, bindings: &HashMap<BindingId, StorageCla
         }
         ExprKind::Array(_) | ExprKind::Map(_) | ExprKind::Index { .. } => Some(true),
         ExprKind::Length(_) => Some(false),
-        ExprKind::Builtin(Builtin::IoReadLine) => Some(true),
+        ExprKind::Builtin(Builtin::IoReadLine | Builtin::FsRead) => Some(true),
+        ExprKind::Builtin(Builtin::FsWrite) => Some(false),
+        ExprKind::BuiltinCall { builtin: Builtin::IoReadLine | Builtin::FsRead, .. } => Some(true),
+        ExprKind::BuiltinCall { builtin: Builtin::FsWrite, .. } => Some(false),
         ExprKind::Closure(_) => Some(true),
         ExprKind::Call { .. } => None,
     }
@@ -665,6 +669,9 @@ fn collect_expr_usage(
             collect_expr_usage(callee, scope, usage, position, loop_touched);
             for arg in args { collect_expr_usage(arg, scope, usage, position, loop_touched); }
         }
+        ExprKind::BuiltinCall { args, .. } => for arg in args {
+            collect_expr_usage(arg, scope, usage, position, loop_touched);
+        },
         ExprKind::Builtin(_) | ExprKind::Closure(_) | ExprKind::Number(_) | ExprKind::Bool(_) | ExprKind::String(_) => {}
     }
 }

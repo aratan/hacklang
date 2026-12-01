@@ -3,6 +3,7 @@
  * Values are intentionally dynamic; the Rust checker is not a lowering requirement.
  */
 #include <float.h>
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <stddef.h>
@@ -877,6 +878,93 @@ static int hl_valid_utf8(const unsigned char *bytes, size_t length) {
         return 0;
     }
     return 1;
+}
+
+/* Filesystem is denied unless the launching process explicitly grants it.
+ * This is an ambient process capability, not a path sandbox. */
+static void hl_require_filesystem(HlEnv *environment, const char *operation) {
+    const char *permission = getenv("HACKLANG_ALLOW_FS");
+    if (!permission || strcmp(permission, "1") != 0) {
+        char message[192];
+        snprintf(message, sizeof(message),
+            "%s: filesystem deshabilitado; concede permiso con HACKLANG_ALLOW_FS=1", operation);
+        hl_fail(environment, message);
+    }
+}
+
+static const char *hl_filesystem_path(HlEnv *environment, HlValue path, const char *operation) {
+    if (path.tag != HL_STRING || !path.as.string) {
+        char message[192];
+        snprintf(message, sizeof(message), "%s: la ruta debe ser string", operation);
+        hl_fail(environment, message);
+    }
+    if (path.string_length == 0 || path.string_length > 4096
+        || memchr(path.as.string, '\0', path.string_length) != NULL) {
+        char message[192];
+        snprintf(message, sizeof(message), "%s: ruta vacía, demasiado larga o con NUL", operation);
+        hl_fail(environment, message);
+    }
+    return path.as.string;
+}
+
+static HlValue hl_fs_read(HlEnv *environment, HlValue path_value) {
+    enum { HL_MAX_FILE_BYTES = 1024 * 1024 };
+    hl_require_filesystem(environment, "fs_read()");
+    const char *path = hl_filesystem_path(environment, path_value, "fs_read()");
+    FILE *file = fopen(path, "rb");
+    if (!file) {
+        char message[512];
+        snprintf(message, sizeof(message), "fs_read(): no se pudo abrir '%s': %s", path, strerror(errno));
+        hl_fail(environment, message);
+    }
+    unsigned char *buffer = (unsigned char *)hl_heap_alloc(environment, HL_MAX_FILE_BYTES + 1);
+    if (!buffer) {
+        fclose(file);
+        hl_fail(environment, "fs_read(): memoria insuficiente para leer el fichero");
+    }
+    size_t length = fread(buffer, 1, HL_MAX_FILE_BYTES + 1, file);
+    int read_error = ferror(file);
+    int close_error = fclose(file);
+    if (read_error || close_error) {
+        hl_heap_free(buffer);
+        hl_fail(environment, "fs_read(): error leyendo o cerrando el fichero");
+    }
+    if (length > HL_MAX_FILE_BYTES) {
+        hl_heap_free(buffer);
+        hl_fail(environment, "fs_read(): el fichero supera el límite de 1048576 bytes");
+    }
+    if (!hl_valid_utf8(buffer, length)) {
+        hl_heap_free(buffer);
+        hl_fail(environment, "fs_read(): el fichero no contiene UTF-8 válido");
+    }
+    HlValue result = hl_string_n(environment, (const char *)buffer, length);
+    hl_heap_free(buffer);
+    return result;
+}
+
+static HlValue hl_fs_write(HlEnv *environment, HlValue path_value, HlValue content) {
+    enum { HL_MAX_FILE_BYTES = 1024 * 1024 };
+    hl_require_filesystem(environment, "fs_write()");
+    const char *path = hl_filesystem_path(environment, path_value, "fs_write()");
+    if (content.tag != HL_STRING || !content.as.string)
+        hl_fail(environment, "fs_write(): el contenido debe ser string");
+    if (content.string_length > HL_MAX_FILE_BYTES)
+        hl_fail(environment, "fs_write(): el contenido supera el límite de 1048576 bytes");
+    /* Exclusive create prevents accidental replacement of an existing file. */
+    FILE *file = fopen(path, "wbx");
+    if (!file) {
+        char message[512];
+        snprintf(message, sizeof(message), "fs_write(): no se pudo crear '%s': %s", path, strerror(errno));
+        hl_fail(environment, message);
+    }
+    size_t written = fwrite(content.as.string, 1, content.string_length, file);
+    int write_error = ferror(file);
+    int close_error = fclose(file);
+    if (written != content.string_length || write_error || close_error) {
+        remove(path);
+        hl_fail(environment, "fs_write(): error escribiendo el fichero; se ha retirado el archivo parcial");
+    }
+    return hl_bool(1);
 }
 
 /* Read one bounded UTF-8 line. EOF is an explicit runtime error, not an empty string. */

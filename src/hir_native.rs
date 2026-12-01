@@ -59,6 +59,16 @@ impl Generator {
         let v = self.temp();
         let rhs = match &e.kind {
             ExprKind::Builtin(Builtin::IoReadLine) => "hl_read_line(env)".to_string(),
+            ExprKind::Builtin(Builtin::FsRead | Builtin::FsWrite) =>
+                return Err("builtin filesystem sin argumentos HIR; se esperaba BuiltinCall".into()),
+            ExprKind::BuiltinCall { builtin, args } => {
+                let values = args.iter().map(|arg| self.expr(p, arg, out)).collect::<Result<Vec<_>, _>>()?;
+                match builtin {
+                    Builtin::FsRead => format!("hl_fs_read(env, {})", values[0]),
+                    Builtin::FsWrite => format!("hl_fs_write(env, {}, {})", values[0], values[1]),
+                    Builtin::IoReadLine => return Err("io_read_line no admite argumentos".into()),
+                }
+            },
             ExprKind::Number(n) if n.is_finite() => format!("hl_number({n:.17e})"),
             ExprKind::Number(_) => return Err("NaN e infinito no backend nativo aún no están soportados".into()),
             ExprKind::Bool(b) => format!("hl_bool({})", if *b { 1 } else { 0 }),
@@ -344,6 +354,7 @@ fn validate_native_expr(expression: &Expression) -> Result<(), String> {
             validate_native_expr(index)?;
         }
         ExprKind::Length(value) => validate_native_expr(value)?,
+        ExprKind::BuiltinCall { args, .. } => for arg in args { validate_native_expr(arg)?; },
         ExprKind::Builtin(_) | ExprKind::Number(_) | ExprKind::Bool(_) | ExprKind::String(_)
         | ExprKind::Read(_) | ExprKind::Closure(_) => {}
     }
@@ -471,6 +482,7 @@ fn walk_expression_calls(
             walk_expression_calls(program, memory, index, collector)?;
         }
         ExprKind::Length(value) => walk_expression_calls(program, memory, value, collector)?,
+        ExprKind::BuiltinCall { args, .. } => for arg in args { walk_expression_calls(program, memory, arg, collector)?; },
         ExprKind::Builtin(_) | ExprKind::Number(_) | ExprKind::Bool(_) | ExprKind::String(_)
         | ExprKind::Read(_) | ExprKind::Closure(_) => {}
     }
@@ -529,6 +541,7 @@ fn closure_functions(program: &Program) -> Vec<crate::hir::FunctionId> {
                 expression(callee, out);
                 for arg in args { expression(arg, out); }
             }
+            ExprKind::BuiltinCall { args, .. } => for arg in args { expression(arg, out); },
             ExprKind::Builtin(_) | ExprKind::Number(_) | ExprKind::Bool(_) | ExprKind::String(_) | ExprKind::Read(_) => {}
         }
     }

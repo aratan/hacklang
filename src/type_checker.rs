@@ -334,6 +334,25 @@ impl TypeChecker {
                         for arg in args { self.infer(arg); }
                     }
                     Type::String
+                } else if matches!(func.as_ref(), Expression::Identifier(name) if name == "fs_read" || name == "fs_write") {
+                    let (name, expected_arity, return_type) = match func.as_ref() {
+                        Expression::Identifier(name) if name == "fs_read" => ("fs_read", 1, Type::String),
+                        _ => ("fs_write", 2, Type::Bool),
+                    };
+                    if args.len() != expected_arity {
+                        self.report(format!("{name}(): se esperaban {expected_arity} argumentos y se recibieron {}", args.len()));
+                        for arg in args { self.infer(arg); }
+                        return Type::Unknown;
+                    }
+                    for (index, arg) in args.iter().enumerate() {
+                        let actual = self.infer(arg);
+                        self.check_compatible(
+                            if index == 0 { "ruta de filesystem" } else { "contenido de fs_write" },
+                            &Type::String,
+                            &actual,
+                        );
+                    }
+                    return_type
                 } else if matches!(func.as_ref(), Expression::Identifier(name) if name == "len") {
                     if args.len() != 1 {
                         self.report(format!("len(): se esperaba 1 argumento y se recibieron {}", args.len()));
@@ -506,6 +525,14 @@ mod tests {
         assert!(check_source("let line = io_read_line();").is_empty());
         assert!(check_source("let line = io_read_line(1);")
             .iter().any(|diagnostic| diagnostic.message.contains("io_read_line(): se esperaba 0 argumentos")));
+    }
+
+    #[test]
+    fn filesystem_builtins_check_string_arguments_and_arity() {
+        assert!(check_source("let content = fs_read(\"input.txt\"); let written = fs_write(\"out.txt\", content);").is_empty());
+        let diagnostics = check_source("let content = fs_read(1); let written = fs_write(\"out.txt\");");
+        assert!(diagnostics.iter().any(|d| d.message.contains("fs_read():") || d.message.contains("ruta de filesystem")));
+        assert!(diagnostics.iter().any(|d| d.message.contains("fs_write(): se esperaban 2 argumentos")));
     }
 
     #[test]

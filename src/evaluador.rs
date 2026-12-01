@@ -137,6 +137,65 @@ impl Value {
     }
 }
 
+const MAX_FS_FILE_BYTES: usize = 1024 * 1024;
+
+fn fs_permission(operation: &str) -> Result<(), String> {
+    if std::env::var("HACKLANG_ALLOW_FS").ok().as_deref() == Some("1") {
+        Ok(())
+    } else {
+        Err(format!("{operation}: filesystem deshabilitado; concede permiso con HACKLANG_ALLOW_FS=1"))
+    }
+}
+
+fn fs_path(value: Value, operation: &str) -> Result<String, String> {
+    let path = match value {
+        Value::String(path) => path,
+        other => return Err(format!("{operation}: la ruta debe ser string, se recibió {:?}", other)),
+    };
+    if path.is_empty() || path.len() > 4096 || path.as_bytes().contains(&0) {
+        return Err(format!("{operation}: ruta vacía, demasiado larga o con NUL"));
+    }
+    Ok(path)
+}
+
+fn fs_read_value(path_value: Value) -> Result<Value, String> {
+    fs_permission("fs_read()")?;
+    let path = fs_path(path_value, "fs_read()")?;
+    use std::io::Read;
+    let file = std::fs::File::open(&path)
+        .map_err(|error| format!("fs_read(): no se pudo abrir '{}': {error}", path))?;
+    let mut bytes = Vec::new();
+    file.take((MAX_FS_FILE_BYTES + 1) as u64).read_to_end(&mut bytes)
+        .map_err(|error| format!("fs_read(): error leyendo '{}': {error}", path))?;
+    if bytes.len() > MAX_FS_FILE_BYTES {
+        return Err(format!("fs_read(): el fichero supera el límite de {MAX_FS_FILE_BYTES} bytes"));
+    }
+    let content = String::from_utf8(bytes)
+        .map_err(|_| format!("fs_read(): '{}' no contiene UTF-8 válido", path))?;
+    Ok(Value::String(content))
+}
+
+fn fs_write_values(path_value: Value, content_value: Value) -> Result<Value, String> {
+    fs_permission("fs_write()")?;
+    let path = fs_path(path_value, "fs_write()")?;
+    let content = match content_value {
+        Value::String(content) => content,
+        other => return Err(format!("fs_write(): el contenido debe ser string, se recibió {:?}", other)),
+    };
+    if content.len() > MAX_FS_FILE_BYTES {
+        return Err(format!("fs_write(): el contenido supera el límite de {MAX_FS_FILE_BYTES} bytes"));
+    }
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)
+        .map_err(|error| format!("fs_write(): no se pudo crear '{}': {error}", path))?;
+    if let Err(error) = file.write_all(content.as_bytes()).and_then(|_| file.flush()) {
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        return Err(format!("fs_write(): error escribiendo '{}': {error}", path));
+    }
+    Ok(Value::Bool(true))
+}
+
 
 #[derive(Debug, Clone, PartialEq)]
 enum Flow {
@@ -546,6 +605,63 @@ impl Evaluator {
         result
     }
 
+    // Keep builtin implementations out of the recursive expression evaluator.
+    // This limits each recursive frame's stack footprint.
+    fn eval_builtin_call(&mut self, name: &str, args: &[Expression]) -> Result<Option<Value>, String> {
+        match name {
+            "io_read_line" => {
+                if !args.is_empty() {
+                    return Err(format!("io_read_line() esperaba 0 argumentos y recibió {}", args.len()));
+                }
+                use std::io::{BufRead, Read};
+                const MAX_INPUT_LINE_BYTES: usize = 64 * 1024;
+                let mut line = String::new();
+                let mut input = std::io::stdin().lock().take((MAX_INPUT_LINE_BYTES + 3) as u64);
+                let bytes = input.read_line(&mut line)
+                    .map_err(|error| format!("io_read_line(): error de lectura: {error}"))?;
+                if bytes == 0 {
+                    return Err("io_read_line(): fin de entrada (EOF)".to_string());
+                }
+                if line.ends_with('\n') {
+                    line.pop();
+                    if line.ends_with('\r') { line.pop(); }
+                }
+                if line.len() > MAX_INPUT_LINE_BYTES {
+                    return Err(format!("io_read_line(): la línea supera el límite de {} bytes", MAX_INPUT_LINE_BYTES));
+                }
+                Ok(Some(Value::String(line)))
+            }
+            "fs_read" => {
+                if args.len() != 1 {
+                    return Err(format!("fs_read() esperaba 1 argumento y recibió {}", args.len()));
+                }
+                let path = self.eval_expression(&args[0])?;
+                fs_read_value(path).map(Some)
+            }
+            "fs_write" => {
+                if args.len() != 2 {
+                    return Err(format!("fs_write() esperaba 2 argumentos y recibió {}", args.len()));
+                }
+                let path = self.eval_expression(&args[0])?;
+                let content = self.eval_expression(&args[1])?;
+                fs_write_values(path, content).map(Some)
+            }
+            "len" => {
+                if args.len() != 1 {
+                    return Err(format!("len() esperaba 1 argumento y recibió {}", args.len()));
+                }
+                let value = match self.eval_expression(&args[0])? {
+                    Value::String(value) => Value::Number(value.chars().count() as f64),
+                    Value::Array(values) => Value::Number(values.len() as f64),
+                    Value::Map(entries) => Value::Number(entries.len() as f64),
+                    other => return Err(format!("len() no admite el valor {:?}", other)),
+                };
+                Ok(Some(value))
+            }
+            _ => Ok(None),
+        }
+    }
+
     fn eval_expression_inner(&mut self, expr: &Expression) -> Result<Value, String> {
         match expr {
             Expression::NumberLiteral(num) => Ok(Value::Number(*num)),
@@ -584,45 +700,8 @@ impl Evaluator {
             }
             Expression::FunctionCall { func, args } => {
                 if let Expression::Identifier(name) = func.as_ref() {
-                    if name == "io_read_line" {
-                        if !args.is_empty() {
-                            return Err(format!(
-                                "io_read_line() esperaba 0 argumentos y recibió {}",
-                                args.len()
-                            ));
-                        }
-                        use std::io::{BufRead, Read};
-                        const MAX_INPUT_LINE_BYTES: usize = 64 * 1024;
-                        let mut line = String::new();
-                        let mut input = std::io::stdin().lock()
-                            .take((MAX_INPUT_LINE_BYTES + 3) as u64);
-                        let bytes = input.read_line(&mut line)
-                            .map_err(|error| format!("io_read_line(): error de lectura: {error}"))?;
-                        if bytes == 0 {
-                            return Err("io_read_line(): fin de entrada (EOF)".to_string());
-                        }
-                        if line.ends_with('\n') {
-                            line.pop();
-                            if line.ends_with('\r') { line.pop(); }
-                        }
-                        if line.len() > MAX_INPUT_LINE_BYTES {
-                            return Err(format!(
-                                "io_read_line(): la línea supera el límite de {} bytes",
-                                MAX_INPUT_LINE_BYTES
-                            ));
-                        }
-                        return Ok(Value::String(line));
-                    }
-                    if name == "len" {
-                        if args.len() != 1 {
-                            return Err(format!("len() esperaba 1 argumento y recibió {}", args.len()));
-                        }
-                        return match self.eval_expression(&args[0])? {
-                            Value::String(value) => Ok(Value::Number(value.chars().count() as f64)),
-                            Value::Array(values) => Ok(Value::Number(values.len() as f64)),
-                            Value::Map(entries) => Ok(Value::Number(entries.len() as f64)),
-                            other => Err(format!("len() no admite el valor {:?}", other)),
-                        };
+                    if let Some(value) = self.eval_builtin_call(name, args)? {
+                        return Ok(value);
                     }
                 }
                 let function = self.eval_expression(func)?;

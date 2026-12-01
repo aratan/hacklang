@@ -23,14 +23,19 @@ Subaceptación de consola cubierta por tests de integración: UTF-8, CRLF, líne
 
 ## Segunda entrega: filesystem
 
-API prevista:
-- `fs_read(path)`: lee un fichero UTF-8 completo sujeto a `HACKLANG_MAX_FILE_BYTES`.
-- `fs_write(path, content)`: escritura completa; no sobrescribe por defecto. Añadir una operación explícita para reemplazo atómico.
+**Primera fase implementada en PR candidata `feat/stdlib-filesystem`:**
+- `fs_read(path)`: devuelve el contenido UTF-8 de un fichero, con máximo de 1 MiB.
+- `fs_write(path, content)`: crea un fichero nuevo y devuelve `true`; falla si ya existe y nunca lo sobrescribe. Contenido máximo: 1 MiB.
+- Ruta máxima: 4.096 bytes; se rechazan rutas vacías y con NUL.
+- Las dos funciones requieren concesión explícita: `HACKLANG_ALLOW_FS=1`. Sin ella, el acceso se deniega tanto en `hl run` como en ejecutables `hl build`.
+- Las dos operaciones están implementadas en el evaluador Rust y runtime C; los tests de integración comparan ambos motores.
+
+**Límite de seguridad importante:** esta concesión habilita los permisos de filesystem que ya tiene el proceso. Las rutas se resuelven desde el directorio de trabajo (o pueden ser absolutas); todavía no existe sandbox de rutas ni protección frente a symlinks. No ejecutar código no confiable con `HACKLANG_ALLOW_FS=1`. Esta primera fase no promete aislamiento. La siguiente fase debe introducir capacidades basadas en directorios/handles antes de añadir permisos granulares.
+
+Pendiente para fases posteriores:
 - `fs_exists(path)`, `fs_is_file(path)`, `fs_is_dir(path)`.
 - `fs_list(path)`: listado ordenado y determinista.
-- Posteriormente metadatos, creación de directorios y lectura/escritura binaria mediante `bytes`.
-
-Las rutas relativas se resuelven desde el directorio de trabajo del proceso. Definir política de symlinks y sandbox antes de habilitar modo restringido. No prometer aislamiento de rutas solo con validación textual (`..` no es una defensa suficiente frente a symlinks y carreras).
+- Reemplazo atómico explícito, metadatos, creación de directorios y lectura/escritura binaria mediante `bytes`.
 
 ## Tercera entrega: sockets
 

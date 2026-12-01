@@ -1,4 +1,4 @@
-use crate::hir::{BinaryOp, ExprKind, Expression, Program, ScopeId, StmtId, StmtKind, Statement};
+use crate::hir::{Builtin, BinaryOp, ExprKind, Expression, Program, ScopeId, StmtId, StmtKind, Statement};
 use crate::memory::{MemoryPlan, StorageClass};
 use std::collections::HashMap;
 
@@ -58,6 +58,7 @@ impl Generator {
     fn expr(&mut self, p: &Program, e: &Expression, out: &mut String) -> Result<String, String> {
         let v = self.temp();
         let rhs = match &e.kind {
+            ExprKind::Builtin(Builtin::IoReadLine) => "hl_read_line(env)".to_string(),
             ExprKind::Number(n) if n.is_finite() => format!("hl_number({n:.17e})"),
             ExprKind::Number(_) => return Err("NaN e infinito no backend nativo aún no están soportados".into()),
             ExprKind::Bool(b) => format!("hl_bool({})", if *b { 1 } else { 0 }),
@@ -343,7 +344,7 @@ fn validate_native_expr(expression: &Expression) -> Result<(), String> {
             validate_native_expr(index)?;
         }
         ExprKind::Length(value) => validate_native_expr(value)?,
-        ExprKind::Number(_) | ExprKind::Bool(_) | ExprKind::String(_)
+        ExprKind::Builtin(_) | ExprKind::Number(_) | ExprKind::Bool(_) | ExprKind::String(_)
         | ExprKind::Read(_) | ExprKind::Closure(_) => {}
     }
     Ok(())
@@ -470,7 +471,7 @@ fn walk_expression_calls(
             walk_expression_calls(program, memory, index, collector)?;
         }
         ExprKind::Length(value) => walk_expression_calls(program, memory, value, collector)?,
-        ExprKind::Number(_) | ExprKind::Bool(_) | ExprKind::String(_)
+        ExprKind::Builtin(_) | ExprKind::Number(_) | ExprKind::Bool(_) | ExprKind::String(_)
         | ExprKind::Read(_) | ExprKind::Closure(_) => {}
     }
     Ok(())
@@ -528,7 +529,7 @@ fn closure_functions(program: &Program) -> Vec<crate::hir::FunctionId> {
                 expression(callee, out);
                 for arg in args { expression(arg, out); }
             }
-            ExprKind::Number(_) | ExprKind::Bool(_) | ExprKind::String(_) | ExprKind::Read(_) => {}
+            ExprKind::Builtin(_) | ExprKind::Number(_) | ExprKind::Bool(_) | ExprKind::String(_) | ExprKind::Read(_) => {}
         }
     }
     fn statements(values: &[Statement], out: &mut Vec<crate::hir::FunctionId>) {

@@ -846,6 +846,63 @@ static HlValue hl_string_n(HlEnv *environment, const char *value, size_t length)
     result.string_length = length;
     return result;
 }
+
+static int hl_valid_utf8(const unsigned char *bytes, size_t length) {
+    size_t i = 0;
+    while (i < length) {
+        unsigned char a = bytes[i++];
+        if (a <= 0x7f) continue;
+        if (a >= 0xc2 && a <= 0xdf) {
+            if (i >= length || (bytes[i++] & 0xc0) != 0x80) return 0;
+            continue;
+        }
+        if (a >= 0xe0 && a <= 0xef) {
+            if (i + 1 >= length) return 0;
+            unsigned char b = bytes[i++], d = bytes[i++];
+            if ((d & 0xc0) != 0x80) return 0;
+            if (a == 0xe0) { if (b < 0xa0 || b > 0xbf) return 0; }
+            else if (a == 0xed) { if (b < 0x80 || b > 0x9f) return 0; }
+            else if ((b & 0xc0) != 0x80) return 0;
+            continue;
+        }
+        if (a >= 0xf0 && a <= 0xf4) {
+            if (i + 2 >= length) return 0;
+            unsigned char b = bytes[i++], d = bytes[i++], e = bytes[i++];
+            if ((d & 0xc0) != 0x80 || (e & 0xc0) != 0x80) return 0;
+            if (a == 0xf0) { if (b < 0x90 || b > 0xbf) return 0; }
+            else if (a == 0xf4) { if (b < 0x80 || b > 0x8f) return 0; }
+            else if ((b & 0xc0) != 0x80) return 0;
+            continue;
+        }
+        return 0;
+    }
+    return 1;
+}
+
+/* Read one bounded UTF-8 line. EOF is an explicit runtime error, not an empty string. */
+static HlValue hl_read_line(HlEnv *environment) {
+    enum { HL_MAX_INPUT_LINE_BYTES = 64 * 1024 };
+    char buffer[HL_MAX_INPUT_LINE_BYTES + 2];
+    size_t length = 0;
+    int ch = EOF;
+    while ((ch = fgetc(stdin)) != EOF && ch != '\n') {
+        if (length == HL_MAX_INPUT_LINE_BYTES + 1)
+            hl_fail(environment, "io_read_line(): la línea supera el límite de 65536 bytes");
+        buffer[length++] = (char)ch;
+    }
+    if (ch == EOF) {
+        if (ferror(stdin)) hl_fail(environment, "io_read_line(): error de lectura en stdin");
+        if (length == 0) hl_fail(environment, "io_read_line(): fin de entrada (EOF)");
+    } else if (length > 0 && buffer[length - 1] == '\r') {
+        --length;
+    }
+    if (length > HL_MAX_INPUT_LINE_BYTES)
+        hl_fail(environment, "io_read_line(): la línea supera el límite de 65536 bytes");
+    if (!hl_valid_utf8((const unsigned char *)buffer, length))
+        hl_fail(environment, "io_read_line(): la entrada no es UTF-8 válida");
+    return hl_string_n(environment, buffer, length);
+}
+
 /* Keep the legacy C helper for runtime unit fixtures and ordinary C strings. */
 static HlValue hl_string(HlEnv *environment, const char *value) {
     return hl_string_n(environment, value, strlen(value));

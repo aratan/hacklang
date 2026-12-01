@@ -100,7 +100,7 @@ fn expression(
             expression(program, function, callee, captures)?;
             for arg in args { expression(program, function, arg, captures)?; }
         }
-        ExprKind::Number(_) | ExprKind::Bool(_) | ExprKind::String(_) | ExprKind::Closure(_) => {}
+        ExprKind::Builtin(_) | ExprKind::Number(_) | ExprKind::Bool(_) | ExprKind::String(_) | ExprKind::Closure(_) => {}
     }
     Ok(())
 }

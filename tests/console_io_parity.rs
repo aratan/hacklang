@@ -58,18 +58,14 @@ fn console_input_matches_interpreter_and_native_for_utf8_crlf_and_empty_lines() 
         "console_utf8_crlf",
     );
     let input = "hola ñ\r\n\n".as_bytes();
-
     let interpreter = run_with_input(
-        Command::new(env!("CARGO_BIN_EXE_hl")).arg("run").arg(&source),
-        input,
+        Command::new(env!("CARGO_BIN_EXE_hl")).arg("run").arg(&source), input,
     );
     assert!(interpreter.status.success(), "interpreter failed: {}",
         String::from_utf8_lossy(&interpreter.stderr));
-
     let native = run_with_input(&mut Command::new(&executable), input);
     assert!(native.status.success(), "native executable failed: {}",
         String::from_utf8_lossy(&native.stderr));
-
     let expected = interpreter_output(&interpreter.stdout);
     let actual = String::from_utf8(native.stdout).expect("native output must be UTF-8");
     assert_eq!(expected, "hola ñ\n\n");
@@ -80,13 +76,11 @@ fn console_input_matches_interpreter_and_native_for_utf8_crlf_and_empty_lines() 
 #[test]
 fn console_input_accepts_a_final_line_without_newline() {
     let (directory, source, executable) = build_fixture(
-        "let line = io_read_line(); print line;",
-        "console_final_line",
+        "let line = io_read_line(); print line;", "console_final_line",
     );
     let input = b"final";
     let interpreter = run_with_input(
-        Command::new(env!("CARGO_BIN_EXE_hl")).arg("run").arg(&source),
-        input,
+        Command::new(env!("CARGO_BIN_EXE_hl")).arg("run").arg(&source), input,
     );
     let native = run_with_input(&mut Command::new(&executable), input);
     assert!(interpreter.status.success(), "interpreter failed: {}",
@@ -99,14 +93,32 @@ fn console_input_accepts_a_final_line_without_newline() {
 }
 
 #[test]
+fn console_input_accepts_exact_limit_with_crlf() {
+    let (directory, source, executable) = build_fixture(
+        "let line = io_read_line(); print len(line);", "console_exact_limit",
+    );
+    let mut input = vec![b'x'; 64 * 1024];
+    input.extend_from_slice(b"\r\n");
+    let interpreter = run_with_input(
+        Command::new(env!("CARGO_BIN_EXE_hl")).arg("run").arg(&source), &input,
+    );
+    let native = run_with_input(&mut Command::new(&executable), &input);
+    assert!(interpreter.status.success(), "interpreter failed: {}",
+        String::from_utf8_lossy(&interpreter.stderr));
+    assert!(native.status.success(), "native failed: {}",
+        String::from_utf8_lossy(&native.stderr));
+    assert_eq!(interpreter_output(&interpreter.stdout), "65536\n");
+    assert_eq!(String::from_utf8(native.stdout).unwrap(), "65536\n");
+    fs::remove_dir_all(directory).expect("remove isolated test directory");
+}
+
+#[test]
 fn console_input_reports_eof_consistently() {
     let (directory, source, executable) = build_fixture(
-        "let line = io_read_line(); print line;",
-        "console_eof",
+        "let line = io_read_line(); print line;", "console_eof",
     );
     let interpreter = run_with_input(
-        Command::new(env!("CARGO_BIN_EXE_hl")).arg("run").arg(&source),
-        b"",
+        Command::new(env!("CARGO_BIN_EXE_hl")).arg("run").arg(&source), b"",
     );
     let native = run_with_input(&mut Command::new(&executable), b"");
     assert!(!interpreter.status.success());
@@ -121,13 +133,11 @@ fn console_input_reports_eof_consistently() {
 #[test]
 fn console_input_rejects_lines_over_the_shared_limit() {
     let (directory, source, executable) = build_fixture(
-        "let line = io_read_line(); print line;",
-        "console_line_limit",
+        "let line = io_read_line(); print line;", "console_line_limit",
     );
     let input = vec![b'x'; 64 * 1024 + 1];
     let interpreter = run_with_input(
-        Command::new(env!("CARGO_BIN_EXE_hl")).arg("run").arg(&source),
-        &input,
+        Command::new(env!("CARGO_BIN_EXE_hl")).arg("run").arg(&source), &input,
     );
     let native = run_with_input(&mut Command::new(&executable), &input);
     assert!(!interpreter.status.success());
@@ -136,5 +146,22 @@ fn console_input_rejects_lines_over_the_shared_limit() {
     let native_error = String::from_utf8_lossy(&native.stderr).to_lowercase();
     assert!(interpreter_error.contains("supera el límite de 65536 bytes"), "{interpreter_error}");
     assert!(native_error.contains("supera el límite de 65536 bytes"), "{native_error}");
+    fs::remove_dir_all(directory).expect("remove isolated test directory");
+}
+
+#[test]
+fn console_input_rejects_invalid_utf8_consistently() {
+    let (directory, source, executable) = build_fixture(
+        "let line = io_read_line(); print line;", "console_invalid_utf8",
+    );
+    let input = [0xff, b'\n'];
+    let interpreter = run_with_input(
+        Command::new(env!("CARGO_BIN_EXE_hl")).arg("run").arg(&source), &input,
+    );
+    let native = run_with_input(&mut Command::new(&executable), &input);
+    assert!(!interpreter.status.success());
+    assert!(!native.status.success());
+    assert!(String::from_utf8_lossy(&interpreter.stderr).to_lowercase().contains("utf-8"));
+    assert!(String::from_utf8_lossy(&native.stderr).to_lowercase().contains("utf-8"));
     fs::remove_dir_all(directory).expect("remove isolated test directory");
 }

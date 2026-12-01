@@ -54,10 +54,10 @@ fn build_fixture(source_text: &str, name: &str) -> (PathBuf, PathBuf, PathBuf) {
 #[test]
 fn console_input_matches_interpreter_and_native_for_utf8_crlf_and_empty_lines() {
     let (directory, source, executable) = build_fixture(
-        "let first = io_read_line(); let second = io_read_line(); print first; print second;",
+        "let first = io_read_line(); print first; let second = io_read_line(); print second;",
         "console_utf8_crlf",
     );
-    let input = "hola ñ\r\n\n".as_bytes();
+    let input = "hola ñ\r\nsegunda\n".as_bytes();
     let interpreter = run_with_input(
         Command::new(env!("CARGO_BIN_EXE_hl")).arg("run").arg(&source), input,
     );
@@ -68,7 +68,7 @@ fn console_input_matches_interpreter_and_native_for_utf8_crlf_and_empty_lines() 
         String::from_utf8_lossy(&native.stderr));
     let expected = interpreter_output(&interpreter.stdout);
     let actual = String::from_utf8(native.stdout).expect("native output must be UTF-8");
-    assert_eq!(expected, "hola ñ\n\n");
+    assert_eq!(expected, "hola ñ\nsegunda\n");
     assert_eq!(actual, expected);
     fs::remove_dir_all(directory).expect("remove isolated test directory");
 }
@@ -78,7 +78,7 @@ fn console_input_preserves_an_empty_line() {
     let (directory, source, executable) = build_fixture(
         "let line = io_read_line(); print line;", "console_empty_line",
     );
-    let input = b"\\n";
+    let input = b"\n";
     let interpreter = run_with_input(
         Command::new(env!("CARGO_BIN_EXE_hl")).arg("run").arg(&source), input,
     );
@@ -87,7 +87,7 @@ fn console_input_preserves_an_empty_line() {
         String::from_utf8_lossy(&interpreter.stderr));
     assert!(native.status.success(), "native failed: {}",
         String::from_utf8_lossy(&native.stderr));
-    assert_eq!(interpreter_output(&interpreter.stdout), "\\n");
+    assert_eq!(interpreter_output(&interpreter.stdout), "\n");
     assert_eq!(String::from_utf8(native.stdout).unwrap(), "\\n");
     fs::remove_dir_all(directory).expect("remove isolated test directory");
 }

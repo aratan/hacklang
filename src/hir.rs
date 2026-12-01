@@ -113,11 +113,14 @@ pub struct Expression {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Builtin {
     IoReadLine,
+    FsRead,
+    FsWrite,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExprKind {
     Builtin(Builtin),
+    BuiltinCall { builtin: Builtin, args: Vec<Expression> },
     Number(f64),
     Bool(bool),
     String(String),
@@ -325,6 +328,21 @@ impl Lowerer {
                     )));
                 }
                 ExprKind::Builtin(Builtin::IoReadLine)
+            }
+            AstExpr::FunctionCall { func, args }
+                if matches!(func.as_ref(), AstExpr::Identifier(name) if name == "fs_read" || name == "fs_write") =>
+            {
+                let (builtin, expected, name) = match func.as_ref() {
+                    AstExpr::Identifier(name) if name == "fs_read" => (Builtin::FsRead, 1, "fs_read"),
+                    _ => (Builtin::FsWrite, 2, "fs_write"),
+                };
+                if args.len() != expected {
+                    return Err(self.error(format!("{name}() esperaba {expected} argumentos y recibió {}", args.len())));
+                }
+                ExprKind::BuiltinCall {
+                    builtin,
+                    args: args.iter().map(|arg| self.expr(arg)).collect::<Result<_, _>>()?,
+                }
             }
             AstExpr::FunctionCall { func, args }
                 if matches!(func.as_ref(), AstExpr::Identifier(name) if name == "len") && args.len() == 1 =>
@@ -545,6 +563,25 @@ mod tests {
         let odd = hir.bindings.iter().find(|binding| binding.name == "odd").unwrap().id;
         assert_eq!(hir.functions[0].captures, vec![Capture { binding: odd, reads: true, writes: false }]);
         assert_eq!(hir.functions[1].captures, vec![Capture { binding: even, reads: true, writes: false }]);
+    }
+
+    #[test]
+    fn lowers_filesystem_builtins_and_rejects_wrong_arity() {
+        let mut lexer = crate::lexer::Lexer::new("let text = fs_read(\"input.txt\"); fs_write(\"out.txt\", text);".to_string());
+        let tokens = lexer.tokenize().unwrap();
+        let mut parser = crate::parser::Parser::new(tokens);
+        let ast = parser.parse_program().unwrap();
+        let hir = lower(&ast).unwrap();
+        let StmtKind::Let { value, .. } = &hir.statements[0].kind else { panic!("expected let"); };
+        assert!(matches!(value.kind, ExprKind::BuiltinCall { builtin: Builtin::FsRead, .. }));
+        let StmtKind::Expr(value) = &hir.statements[1].kind else { panic!("expected expression"); };
+        assert!(matches!(value.kind, ExprKind::BuiltinCall { builtin: Builtin::FsWrite, .. }));
+
+        let mut lexer = crate::lexer::Lexer::new("fs_write(\"out.txt\");".to_string());
+        let tokens = lexer.tokenize().unwrap();
+        let mut parser = crate::parser::Parser::new(tokens);
+        let ast = parser.parse_program().unwrap();
+        assert!(lower(&ast).unwrap_err().message.contains("fs_write() esperaba 2 argumentos"));
     }
 
     #[test]

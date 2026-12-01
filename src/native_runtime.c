@@ -885,7 +885,7 @@ static HlValue hl_read_line(HlEnv *environment) {
     char buffer[HL_MAX_INPUT_LINE_BYTES + 2];
     size_t length = 0;
     int ch = EOF;
-    while ((ch = fgetc(stdin)) != EOF && ch != '\\n') {
+    while ((ch = fgetc(stdin)) != EOF && ch != '\n') {
         if (length == HL_MAX_INPUT_LINE_BYTES + 1)
             hl_fail(environment, "io_read_line(): la línea supera el límite de 65536 bytes");
         buffer[length++] = (char)ch;
@@ -893,7 +893,7 @@ static HlValue hl_read_line(HlEnv *environment) {
     if (ch == EOF) {
         if (ferror(stdin)) hl_fail(environment, "io_read_line(): error de lectura en stdin");
         if (length == 0) hl_fail(environment, "io_read_line(): fin de entrada (EOF)");
-    } else if (length > 0 && buffer[length - 1] == '\\r') {
+    } else if (length > 0 && buffer[length - 1] == '\r') {
         --length;
     }
     if (length > HL_MAX_INPUT_LINE_BYTES)

@@ -91,7 +91,7 @@ HIR resuelve ámbitos e identidades de bindings y sirve de entrada al generador 
 
 El modelo de memoria/vida útil y el análisis de escapes están implementados y probados para el subconjunto nativo actual. El runtime C utiliza almacenamiento regional, frames y celdas estables para capturas; el tracing collector está especializado en ciclos del grafo de celdas/closures, no es un GC general para todos los objetos. Este trabajo no forma parte de los pendientes del MVP y no debe reabrirse sin una regresión reproducible.
 
-Diseño detallado: [HIR](docs/HIR_DESIGN.md), [compilador nativo](docs/NATIVE_COMPILER_DESIGN.md) y [modelo de memoria](docs/MEMORY_MODEL.md).
+Diseño HIR: [documentación de HIR](docs/HIR_DESIGN.md). Los documentos de diseño del compilador nativo y del modelo de memoria conservan decisiones y notas de evolución de distintas fases; algunos apartados de estado no están sincronizados con la implementación actual. Para decidir qué está realmente disponible en esta primera entrega prevalecen este README, el código de `main` y las pruebas/CI. No deben utilizarse esos documentos históricos como inventario de capacidades actuales.
 
 ## Subconjunto nativo actual
 

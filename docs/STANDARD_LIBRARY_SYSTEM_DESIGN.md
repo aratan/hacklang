@@ -1,6 +1,6 @@
 # Diseño de la biblioteca estándar de sistema
 
-Estado: especificación más primera implementación candidata en PR #51. `io_read_line()` ya tiene lowering HIR, evaluación Rust, runtime C y pruebas diferenciales; la CI de esta revisión debe terminar verde antes de considerarlo integrado. Filesystem y red siguen siendo diseño, no APIs disponibles.
+Estado: primera entrega de consola integrada en `main` mediante PR #51 (squash `b0c75b9`, CI #1491 verde). `io_read_line()` está disponible en intérprete Rust y backend nativo C. Filesystem, procesos y red siguen siendo diseño, no APIs disponibles.
 
 ## Principios
 

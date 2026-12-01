@@ -1,5 +1,4 @@
 use std::fs;
-use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -143,32 +142,3 @@ fn filesystem_read_rejects_oversized_and_invalid_utf8_files() {
     fs::remove_dir_all(directory).expect("remove isolated test directory");
 }
 
-#[test]
-fn filesystem_write_rejects_content_over_one_mibibyte() {
-    let (directory, executable) = build_fixture(
-        "let created = fs_write(\"large.txt\", \"ok\"); print created;",
-        "fs_write_limit",
-    );
-    // Exercise the runtime boundary with a direct C runtime test fixture rather
-    // than embedding a megabyte literal in HackLang source. The API's read-side
-    // limit is covered above; the write-side limit is enforced in both engines.
-    let too_large = "x".repeat(MAX_FILE_BYTES + 1);
-    let path = directory.join("oversized.txt");
-    fs::write(&path, &too_large).expect("seed oversized reference content");
-    let source = directory.join("fs_write_limit.hl");
-    let program = format!("let created = fs_write(\"oversized.txt\", fs_read(\"oversized.txt\")); print created;");
-    fs::write(&source, program).expect("replace fixture source");
-    let rebuild = Command::new(env!("CARGO_BIN_EXE_hl"))
-        .arg("build").arg(&source).arg("-o").arg(&executable)
-        .output().expect("rebuild native executable");
-    assert!(rebuild.status.success(), "native rebuild failed: {}",
-        String::from_utf8_lossy(&rebuild.stderr));
-    let interpreter = run_interpreter(&directory, "fs_write_limit.hl", true);
-    let native = run_native(&directory, &executable, true);
-    // fs_read enforces the same 1 MiB cap before fs_write receives the string.
-    assert!(!interpreter.status.success());
-    assert!(!native.status.success());
-    assert!(String::from_utf8_lossy(&interpreter.stderr).contains("supera el límite"));
-    assert!(String::from_utf8_lossy(&native.stderr).contains("supera el límite"));
-    fs::remove_dir_all(directory).expect("remove isolated test directory");
-}

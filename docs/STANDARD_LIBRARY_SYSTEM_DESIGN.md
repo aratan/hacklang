@@ -23,7 +23,7 @@ Subaceptación de consola cubierta por tests de integración: UTF-8, CRLF, líne
 
 ## Segunda entrega: filesystem
 
-**Primera fase implementada en PR candidata `feat/stdlib-filesystem`:**
+**Primera fase integrada mediante PR #52**, squash `7f12238` (CI #1526 verde):
 - `fs_read(path)`: devuelve el contenido UTF-8 de un fichero, con máximo de 1 MiB.
 - `fs_write(path, content)`: crea un fichero nuevo y devuelve `true`; falla si ya existe y nunca lo sobrescribe. Contenido máximo: 1 MiB.
 - Ruta máxima: 4.096 bytes; se rechazan rutas vacías y con NUL.

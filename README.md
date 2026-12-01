@@ -118,7 +118,7 @@ La biblioteca de E/S sigue incompleta. El confinamiento seguro del filesystem, m
 
 ## Límites de ejecución
 
-El intérprete y el runtime nativo aplican límites defensivos configurables. Entre los valores predeterminados documentados están un presupuesto de 1.000.000 de pasos, 30 segundos de ejecución cooperativa y presupuestos independientes para arenas y heap auxiliar en el runtime C. Estos límites no son un aislamiento de seguridad ni un límite absoluto de memoria RSS; las operaciones bloqueantes y llamadas externas no siempre pueden interrumpirse.
+El intérprete y el runtime nativo aplican límites defensivos configurables. Entre los valores predeterminados están un presupuesto de 1.000.000 de pasos y 30 segundos: el intérprete aplica un límite temporal cooperativo y el runtime C mide tiempo de CPU. El runtime C añade presupuestos independientes para arenas y heap auxiliar. Estos límites no son un aislamiento de seguridad ni un límite absoluto de memoria RSS; las operaciones bloqueantes y llamadas externas no siempre pueden interrumpirse.
 
 Consulta la documentación de diseño y el código para los detalles y variables de entorno de cada límite.
 

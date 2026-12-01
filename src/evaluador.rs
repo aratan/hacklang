@@ -188,7 +188,7 @@ fn fs_write_values(path_value: Value, content_value: Value) -> Result<Value, Str
     use std::io::Write;
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)
         .map_err(|error| format!("fs_write(): no se pudo crear '{}': {error}", path))?;
-    if let Err(error) = file.write_all(content.as_bytes()).and_then(|_| file.sync_all()) {
+    if let Err(error) = file.write_all(content.as_bytes()).and_then(|_| file.flush()) {
         drop(file);
         let _ = std::fs::remove_file(&path);
         return Err(format!("fs_write(): error escribiendo '{}': {error}", path));

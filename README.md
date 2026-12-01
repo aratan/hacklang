@@ -474,7 +474,12 @@ El objetivo sigue siendo un modelo **stack-first, sin GC general y sin gestión 
 
 ## Biblioteca estándar inicial
 
-- `len(x)`: número de caracteres Unicode en strings o cantidad de elementos en arrays y mapas. Acepta un argumento y valida tipos en análisis estático.
+- `len(x)`: número de caracteres Unicode en strings o cantidad de elementos en arrays y mapas.
+- `io_read_line()`: lee una línea de stdin; distingue EOF de línea vacía, acepta LF/CRLF, valida UTF-8 y limita la entrada a 65.536 bytes.
+- `fs_read(path)`: lee un fichero UTF-8 con un máximo de 1 MiB.
+- `fs_write(path, content)`: crea un fichero UTF-8 nuevo de forma exclusiva, sin sobrescribir; máximo de 1 MiB.
+
+El acceso a filesystem está denegado por defecto y requiere `HACKLANG_ALLOW_FS=1`. Esta variable habilita los permisos del proceso: **no constituye un sandbox de rutas** ni protege frente a symlinks, traversal o carreras de resolución. No ejecutar código no confiable con filesystem habilitado. El fallo de escritura puede dejar un archivo parcial; el runtime no lo elimina por pathname para evitar una carrera TOCTOU.
 
 ## Arquitectura del compilador
 

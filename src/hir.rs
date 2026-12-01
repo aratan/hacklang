@@ -567,14 +567,14 @@ mod tests {
 
     #[test]
     fn lowers_filesystem_builtins_and_rejects_wrong_arity() {
-        let mut lexer = crate::lexer::Lexer::new("let text = fs_read(\"input.txt\"); fs_write(\"out.txt\", text);".to_string());
+        let mut lexer = crate::lexer::Lexer::new("let text = fs_read(\"input.txt\"); let written = fs_write(\"out.txt\", text);".to_string());
         let tokens = lexer.tokenize().unwrap();
         let mut parser = crate::parser::Parser::new(tokens);
         let ast = parser.parse_program().unwrap();
         let hir = lower(&ast).unwrap();
         let StmtKind::Let { value, .. } = &hir.statements[0].kind else { panic!("expected let"); };
         assert!(matches!(value.kind, ExprKind::BuiltinCall { builtin: Builtin::FsRead, .. }));
-        let StmtKind::Expr(value) = &hir.statements[1].kind else { panic!("expected expression"); };
+        let StmtKind::Let { value, .. } = &hir.statements[1].kind else { panic!("expected let"); };
         assert!(matches!(value.kind, ExprKind::BuiltinCall { builtin: Builtin::FsWrite, .. }));
 
         let mut lexer = crate::lexer::Lexer::new("fs_write(\"out.txt\");".to_string());

@@ -137,6 +137,65 @@ impl Value {
     }
 }
 
+const MAX_FS_FILE_BYTES: usize = 1024 * 1024;
+
+fn fs_permission(operation: &str) -> Result<(), String> {
+    if std::env::var("HACKLANG_ALLOW_FS").ok().as_deref() == Some("1") {
+        Ok(())
+    } else {
+        Err(format!("{operation}: filesystem deshabilitado; concede permiso con HACKLANG_ALLOW_FS=1"))
+    }
+}
+
+fn fs_path(value: Value, operation: &str) -> Result<String, String> {
+    let path = match value {
+        Value::String(path) => path,
+        other => return Err(format!("{operation}: la ruta debe ser string, se recibió {:?}", other)),
+    };
+    if path.is_empty() || path.len() > 4096 || path.as_bytes().contains(&0) {
+        return Err(format!("{operation}: ruta vacía, demasiado larga o con NUL"));
+    }
+    Ok(path)
+}
+
+fn fs_read_value(path_value: Value) -> Result<Value, String> {
+    fs_permission("fs_read()")?;
+    let path = fs_path(path_value, "fs_read()")?;
+    use std::io::Read;
+    let file = std::fs::File::open(&path)
+        .map_err(|error| format!("fs_read(): no se pudo abrir '{}': {error}", path))?;
+    let mut bytes = Vec::new();
+    file.take((MAX_FS_FILE_BYTES + 1) as u64).read_to_end(&mut bytes)
+        .map_err(|error| format!("fs_read(): error leyendo '{}': {error}", path))?;
+    if bytes.len() > MAX_FS_FILE_BYTES {
+        return Err(format!("fs_read(): el fichero supera el límite de {MAX_FS_FILE_BYTES} bytes"));
+    }
+    let content = String::from_utf8(bytes)
+        .map_err(|_| format!("fs_read(): '{}' no contiene UTF-8 válido", path))?;
+    Ok(Value::String(content))
+}
+
+fn fs_write_values(path_value: Value, content_value: Value) -> Result<Value, String> {
+    fs_permission("fs_write()")?;
+    let path = fs_path(path_value, "fs_write()")?;
+    let content = match content_value {
+        Value::String(content) => content,
+        other => return Err(format!("fs_write(): el contenido debe ser string, se recibió {:?}", other)),
+    };
+    if content.len() > MAX_FS_FILE_BYTES {
+        return Err(format!("fs_write(): el contenido supera el límite de {MAX_FS_FILE_BYTES} bytes"));
+    }
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)
+        .map_err(|error| format!("fs_write(): no se pudo crear '{}': {error}", path))?;
+    if let Err(error) = file.write_all(content.as_bytes()).and_then(|_| file.sync_all()) {
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        return Err(format!("fs_write(): error escribiendo '{}': {error}", path));
+    }
+    Ok(Value::Bool(true))
+}
+
 
 #[derive(Debug, Clone, PartialEq)]
 enum Flow {
@@ -617,61 +676,16 @@ impl Evaluator {
                         if args.len() != 1 {
                             return Err(format!("fs_read() esperaba 1 argumento y recibió {}", args.len()));
                         }
-                        if std::env::var("HACKLANG_ALLOW_FS").ok().as_deref() != Some("1") {
-                            return Err("fs_read(): filesystem deshabilitado; concede permiso con HACKLANG_ALLOW_FS=1".into());
-                        }
-                        let path = match self.eval_expression(&args[0])? {
-                            Value::String(path) => path,
-                            other => return Err(format!("fs_read(): la ruta debe ser string, se recibió {:?}", other)),
-                        };
-                        if path.is_empty() || path.len() > 4096 || path.as_bytes().contains(&0) {
-                            return Err("fs_read(): ruta vacía, demasiado larga o con NUL".into());
-                        }
-                        const MAX_FILE_BYTES: usize = 1024 * 1024;
-                        use std::io::Read;
-                        let file = std::fs::File::open(&path)
-                            .map_err(|error| format!("fs_read(): no se pudo abrir '{}': {error}", path))?;
-                        let mut bytes = Vec::new();
-                        file.take((MAX_FILE_BYTES + 1) as u64).read_to_end(&mut bytes)
-                            .map_err(|error| format!("fs_read(): error leyendo '{}': {error}", path))?;
-                        if bytes.len() > MAX_FILE_BYTES {
-                            return Err(format!("fs_read(): el fichero supera el límite de {MAX_FILE_BYTES} bytes"));
-                        }
-                        let content = String::from_utf8(bytes)
-                            .map_err(|_| format!("fs_read(): '{}' no contiene UTF-8 válido", path))?;
-                        return Ok(Value::String(content));
+                        let path = self.eval_expression(&args[0])?;
+                        return fs_read_value(path);
                     }
                     if name == "fs_write" {
                         if args.len() != 2 {
                             return Err(format!("fs_write() esperaba 2 argumentos y recibió {}", args.len()));
                         }
-                        if std::env::var("HACKLANG_ALLOW_FS").ok().as_deref() != Some("1") {
-                            return Err("fs_write(): filesystem deshabilitado; concede permiso con HACKLANG_ALLOW_FS=1".into());
-                        }
-                        let path = match self.eval_expression(&args[0])? {
-                            Value::String(path) => path,
-                            other => return Err(format!("fs_write(): la ruta debe ser string, se recibió {:?}", other)),
-                        };
-                        let content = match self.eval_expression(&args[1])? {
-                            Value::String(content) => content,
-                            other => return Err(format!("fs_write(): el contenido debe ser string, se recibió {:?}", other)),
-                        };
-                        if path.is_empty() || path.len() > 4096 || path.as_bytes().contains(&0) {
-                            return Err("fs_write(): ruta vacía, demasiado larga o con NUL".into());
-                        }
-                        const MAX_FILE_BYTES: usize = 1024 * 1024;
-                        if content.len() > MAX_FILE_BYTES {
-                            return Err(format!("fs_write(): el contenido supera el límite de {MAX_FILE_BYTES} bytes"));
-                        }
-                        use std::io::Write;
-                        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)
-                            .map_err(|error| format!("fs_write(): no se pudo crear '{}': {error}", path))?;
-                        if let Err(error) = file.write_all(content.as_bytes()).and_then(|_| file.sync_all()) {
-                            drop(file);
-                            let _ = std::fs::remove_file(&path);
-                            return Err(format!("fs_write(): error escribiendo '{}': {error}", path));
-                        }
-                        return Ok(Value::Bool(true));
+                        let path = self.eval_expression(&args[0])?;
+                        let content = self.eval_expression(&args[1])?;
+                        return fs_write_values(path, content);
                     }
                     if name == "len" {
                         if args.len() != 1 {

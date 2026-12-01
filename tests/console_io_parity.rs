@@ -88,7 +88,7 @@ fn console_input_preserves_an_empty_line() {
     assert!(native.status.success(), "native failed: {}",
         String::from_utf8_lossy(&native.stderr));
     assert_eq!(interpreter_output(&interpreter.stdout), "\n");
-    assert_eq!(String::from_utf8(native.stdout).unwrap(), "\\n");
+    assert_eq!(String::from_utf8(native.stdout).unwrap(), "\n");
     fs::remove_dir_all(directory).expect("remove isolated test directory");
 }
 

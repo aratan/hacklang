@@ -325,7 +325,16 @@ impl TypeChecker {
                 Type::Unknown
             }
             Expression::FunctionCall { func, args } => {
-                if matches!(func.as_ref(), Expression::Identifier(name) if name == "len") {
+                if matches!(func.as_ref(), Expression::Identifier(name) if name == "io_read_line") {
+                    if !args.is_empty() {
+                        self.report(format!(
+                            "io_read_line(): se esperaba 0 argumentos y se recibieron {}",
+                            args.len()
+                        ));
+                        for arg in args { self.infer(arg); }
+                    }
+                    Type::String
+                } else if matches!(func.as_ref(), Expression::Identifier(name) if name == "len") {
                     if args.len() != 1 {
                         self.report(format!("len(): se esperaba 1 argumento y se recibieron {}", args.len()));
                         for arg in args { self.infer(arg); }
@@ -490,6 +499,13 @@ mod tests {
         let expression_start = source.find("true + 2").unwrap();
         let expression_range = print_error.range.expect("following expression span");
         assert_eq!((expression_range.start, expression_range.end), (expression_start, expression_start + "true + 2".len()));
+    }
+
+    #[test]
+    fn builtin_io_read_line_has_string_type_and_zero_arity() {
+        assert!(check_source("let line = io_read_line();").is_empty());
+        assert!(check_source("let line = io_read_line(1);")
+            .iter().any(|diagnostic| diagnostic.message.contains("io_read_line(): se esperaba 0 argumentos")));
     }
 
     #[test]

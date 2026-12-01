@@ -74,6 +74,25 @@ fn console_input_matches_interpreter_and_native_for_utf8_crlf_and_empty_lines() 
 }
 
 #[test]
+fn console_input_preserves_an_empty_line() {
+    let (directory, source, executable) = build_fixture(
+        "let line = io_read_line(); print line;", "console_empty_line",
+    );
+    let input = b"\\n";
+    let interpreter = run_with_input(
+        Command::new(env!("CARGO_BIN_EXE_hl")).arg("run").arg(&source), input,
+    );
+    let native = run_with_input(&mut Command::new(&executable), input);
+    assert!(interpreter.status.success(), "interpreter failed: {}",
+        String::from_utf8_lossy(&interpreter.stderr));
+    assert!(native.status.success(), "native failed: {}",
+        String::from_utf8_lossy(&native.stderr));
+    assert_eq!(interpreter_output(&interpreter.stdout), "\\n");
+    assert_eq!(String::from_utf8(native.stdout).unwrap(), "\\n");
+    fs::remove_dir_all(directory).expect("remove isolated test directory");
+}
+
+#[test]
 fn console_input_accepts_a_final_line_without_newline() {
     let (directory, source, executable) = build_fixture(
         "let line = io_read_line(); print line;", "console_final_line",

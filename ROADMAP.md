@@ -92,7 +92,7 @@ HackLang es un lenguaje de programación de propósito general. Debe permitir co
 
 Estado: especificación y primera implementación candidata en [PR #51](https://github.com/aratan/hacklang/pull/51); seguimiento global en [issue #48](https://github.com/aratan/hacklang/issues/48).
 
-- Consola: `io_read_line()` implementado en AST→HIR, checker, evaluador Rust y runtime C. Límite de 65.536 bytes, UTF-8, LF/CRLF, línea vacía, última línea sin LF y EOF explícito. Tests diferenciales de integración añadidos; **pendiente de CI verde y revisión antes de integrar**.
+- Consola: `io_read_line()` implementado en AST→HIR, checker, evaluador Rust y runtime C. Límite de 65.536 bytes, UTF-8, LF/CRLF, línea vacía, última línea sin LF y EOF explícito. Tests diferenciales de integración añadidos; CI #1490 verde sobre HEAD `8490a3e`. Pendiente integrar esta PR.
 - Ficheros: pendientes.
 - Argumentos de proceso y variables de entorno: pendientes.
 - Procesos: pendientes.

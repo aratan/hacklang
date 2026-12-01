@@ -68,12 +68,14 @@ fn filesystem_read_write_matches_interpreter_and_native_for_utf8() {
     fs::write(directory.join("source.txt"), "Hola ñ — 世界").expect("seed UTF-8 file");
 
     let interpreter = run_interpreter(&directory, "fs_utf8_parity.hl", true);
-    let native = run_native(&directory, &executable, true);
     assert!(interpreter.status.success(), "interpreter failed: {}",
         String::from_utf8_lossy(&interpreter.stderr));
+    let expected = interpreter_output(&interpreter.stdout);
+    // Each runtime must create the destination independently.
+    fs::remove_file(directory.join("copy.txt")).expect("remove interpreter output before native run");
+    let native = run_native(&directory, &executable, true);
     assert!(native.status.success(), "native failed: {}",
         String::from_utf8_lossy(&native.stderr));
-    let expected = interpreter_output(&interpreter.stdout);
     let actual = String::from_utf8(native.stdout).expect("native output must be UTF-8");
     assert_eq!(expected, "true\nHola ñ — 世界\n");
     assert_eq!(actual, expected);
@@ -131,7 +133,7 @@ fn filesystem_read_accepts_exactly_one_mibibyte() {
     assert!(native.status.success(), "native failed: {}",
         String::from_utf8_lossy(&native.stderr));
     let expected = interpreter_output(&interpreter.stdout);
-    assert_eq!(expected, "1048576\\n");
+    assert_eq!(expected, "1048576\n");
     assert_eq!(String::from_utf8(native.stdout).unwrap(), expected);
     fs::remove_dir_all(directory).expect("remove isolated test directory");
 }

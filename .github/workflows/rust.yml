@@ -213,3 +213,27 @@ jobs:
           cat "$temp_dir/interpreter-time-budget.err"
           test "$interpreter_time_status" -eq 1
           grep -q "Presupuesto de tiempo de evaluación excedido" "$temp_dir/interpreter-time-budget.err"
+
+      - name: Verify release CLI and native executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release
+          hl="target/release/hl"
+          test -x "$hl"
+
+          temp_dir="$(mktemp -d)"
+          trap 'rm -rf "$temp_dir"' EXIT
+          source="examples/native_smoke.hl"
+
+          "$hl" check "$source"
+          "$hl" run "$source" > "$temp_dir/release-interpreter.log"
+          awk '
+            /^--- Ejecutando código Hacklang ---$/ { capture = 1; next }
+            /^--------------------------------$/ { capture = 0 }
+            capture { print }
+          ' "$temp_dir/release-interpreter.log" > "$temp_dir/release-interpreter.out"
+
+          "$hl" build "$source" -o "$temp_dir/release-native" > /dev/null
+          "$temp_dir/release-native" > "$temp_dir/release-native.out"
+          diff -u "$temp_dir/release-interpreter.out" "$temp_dir/release-native.out"

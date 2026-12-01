@@ -581,8 +581,9 @@ fn is_dynamic_string(expr: &Expression, bindings: &HashMap<BindingId, StorageCla
         }
         ExprKind::Array(_) | ExprKind::Map(_) | ExprKind::Index { .. } => Some(true),
         ExprKind::Length(_) => Some(false),
-        ExprKind::Builtin(Builtin::IoReadLine) => Some(true),
-        ExprKind::BuiltinCall { builtin: Builtin::FsRead, .. } => Some(true),
+        ExprKind::Builtin(Builtin::IoReadLine | Builtin::FsRead) => Some(true),
+        ExprKind::Builtin(Builtin::FsWrite) => Some(false),
+        ExprKind::BuiltinCall { builtin: Builtin::IoReadLine | Builtin::FsRead, .. } => Some(true),
         ExprKind::BuiltinCall { builtin: Builtin::FsWrite, .. } => Some(false),
         ExprKind::Closure(_) => Some(true),
         ExprKind::Call { .. } => None,

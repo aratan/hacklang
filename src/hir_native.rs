@@ -480,6 +480,7 @@ fn walk_expression_calls(
             walk_expression_calls(program, memory, index, collector)?;
         }
         ExprKind::Length(value) => walk_expression_calls(program, memory, value, collector)?,
+        ExprKind::BuiltinCall { args, .. } => for arg in args { walk_expression_calls(program, memory, arg, collector)?; },
         ExprKind::Builtin(_) | ExprKind::Number(_) | ExprKind::Bool(_) | ExprKind::String(_)
         | ExprKind::Read(_) | ExprKind::Closure(_) => {}
     }

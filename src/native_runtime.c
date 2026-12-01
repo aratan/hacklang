@@ -961,8 +961,10 @@ static HlValue hl_fs_write(HlEnv *environment, HlValue path_value, HlValue conte
     int write_error = ferror(file);
     int close_error = fclose(file);
     if (written != content.string_length || write_error || close_error) {
-        remove(path);
-        hl_fail(environment, "fs_write(): error escribiendo el fichero; se ha retirado el archivo parcial");
+        /* Do not unlink by pathname after closing: a concurrent process could
+         * replace the path before remove(), causing deletion of another file.
+         * A partial file may remain and the runtime reports the write failure. */
+        hl_fail(environment, "fs_write(): error escribiendo el fichero; puede quedar un archivo parcial");
     }
     return hl_bool(1);
 }

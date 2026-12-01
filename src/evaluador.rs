@@ -189,9 +189,14 @@ fn fs_write_values(path_value: Value, content_value: Value) -> Result<Value, Str
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)
         .map_err(|error| format!("fs_write(): no se pudo crear '{}': {error}", path))?;
     if let Err(error) = file.write_all(content.as_bytes()).and_then(|_| file.flush()) {
+        // Never unlink by pathname after closing the handle: another process
+        // could replace the path between close and unlink (TOCTOU).
+        // A partial file may remain and is reported to the caller.
         drop(file);
-        let _ = std::fs::remove_file(&path);
-        return Err(format!("fs_write(): error escribiendo '{}': {error}", path));
+        return Err(format!(
+            "fs_write(): error escribiendo '{}': {error}; puede quedar un archivo parcial",
+            path
+        ));
     }
     Ok(Value::Bool(true))
 }

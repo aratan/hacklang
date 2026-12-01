@@ -23,8 +23,9 @@ fn run_with_input(command: &mut Command, input: &[u8]) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn HackLang process");
-    child.stdin.take().expect("piped stdin").write_all(input)
-        .expect("write test stdin");
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    stdin.write_all(input).expect("write test stdin");
+    drop(stdin); // Close the pipe so a final line without LF is observable as EOF.
     child.wait_with_output().expect("wait for HackLang process")
 }
 

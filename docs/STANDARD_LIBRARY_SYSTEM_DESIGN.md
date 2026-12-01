@@ -1,6 +1,6 @@
 # Diseño de la biblioteca estándar de sistema
 
-Estado: especificación de implementación; las APIs descritas aquí no se consideran disponibles hasta que exista código, pruebas y CI verde.
+Estado: especificación más primera implementación candidata en PR #51. `io_read_line()` ya tiene lowering HIR, evaluación Rust, runtime C y pruebas diferenciales; la CI de esta revisión debe terminar verde antes de considerarlo integrado. Filesystem y red siguen siendo diseño, no APIs disponibles.
 
 ## Principios
 
@@ -15,11 +15,11 @@ Estado: especificación de implementación; las APIs descritas aquí no se consi
 ## Primera entrega: consola
 
 API inicial:
-- `io_read_line()`: devuelve una línea sin terminador; EOF y errores se distinguen mediante error de runtime.
+- `io_read_line()`: builtin de cero argumentos que devuelve una línea UTF-8 sin terminador. Acepta LF/CRLF y una última línea sin salto final; una línea vacía es una cadena vacía. EOF antes de leer bytes y errores de lectura son errores de runtime distintos. Límite actual: 65.536 bytes de contenido, igual en ambos motores.
 - `print expr;`: salida estándar existente, conservando el formato actual.
 - Más adelante: salida de error y lectura de bytes.
 
-Aceptación: calculadora interactiva de ejemplo, manejo de EOF, entrada vacía, CRLF, UTF-8 y líneas que exceden el límite; paridad intérprete/nativo.
+Subaceptación de consola cubierta por tests de integración: UTF-8, CRLF, línea vacía, última línea sin LF, EOF, UTF-8 inválido y límites exactos/superados, comparando `hl run` y `hl build`. La calculadora interactiva completa queda pendiente hasta disponer de conversión numérica o parseo de números.
 
 ## Segunda entrega: filesystem
 

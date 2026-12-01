@@ -237,3 +237,27 @@ jobs:
           "$hl" build "$source" -o "$temp_dir/release-native" > /dev/null
           "$temp_dir/release-native" > "$temp_dir/release-native.out"
           diff -u "$temp_dir/release-interpreter.out" "$temp_dir/release-native.out"
+
+      - name: Verify cargo install CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          temp_dir="$(mktemp -d)"
+          trap 'rm -rf "$temp_dir"' EXIT
+
+          cargo install --path . --root "$temp_dir/install" --locked
+          hl="$temp_dir/install/bin/hl"
+          test -x "$hl"
+
+          source="examples/native_smoke.hl"
+          "$hl" check "$source"
+          "$hl" run "$source" > "$temp_dir/installed-interpreter.log"
+          awk '
+            /^--- Ejecutando código Hacklang ---$/ { capture = 1; next }
+            /^--------------------------------$/ { capture = 0 }
+            capture { print }
+          ' "$temp_dir/installed-interpreter.log" > "$temp_dir/installed-interpreter.out"
+
+          "$hl" build "$source" -o "$temp_dir/installed-native" > /dev/null
+          "$temp_dir/installed-native" > "$temp_dir/installed-native.out"
+          diff -u "$temp_dir/installed-interpreter.out" "$temp_dir/installed-native.out"

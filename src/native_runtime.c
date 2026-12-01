@@ -893,8 +893,11 @@ static void hl_require_filesystem(HlEnv *environment, const char *operation) {
 }
 
 static const char *hl_filesystem_path(HlEnv *environment, HlValue path, const char *operation) {
-    if (path.tag != HL_STRING || !path.as.string)
-        hl_fail(environment, "filesystem: la ruta debe ser string");
+    if (path.tag != HL_STRING || !path.as.string) {
+        char message[192];
+        snprintf(message, sizeof(message), "%s: la ruta debe ser string", operation);
+        hl_fail(environment, message);
+    }
     if (path.string_length == 0 || path.string_length > 4096
         || memchr(path.as.string, '\0', path.string_length) != NULL) {
         char message[192];

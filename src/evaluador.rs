@@ -622,9 +622,9 @@ impl Evaluator {
                 if bytes == 0 {
                     return Err("io_read_line(): fin de entrada (EOF)".to_string());
                 }
-                if line.ends_with('\\n') {
+                if line.ends_with('\n') {
                     line.pop();
-                    if line.ends_with('\\r') { line.pop(); }
+                    if line.ends_with('\r') { line.pop(); }
                 }
                 if line.len() > MAX_INPUT_LINE_BYTES {
                     return Err(format!("io_read_line(): la línea supera el límite de {} bytes", MAX_INPUT_LINE_BYTES));

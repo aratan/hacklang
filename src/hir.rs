@@ -110,8 +110,14 @@ pub struct Expression {
     pub kind: ExprKind,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Builtin {
+    IoReadLine,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExprKind {
+    Builtin(Builtin),
     Number(f64),
     Bool(bool),
     String(String),
@@ -308,6 +314,17 @@ impl Lowerer {
             AstExpr::Lambda { params, body } => {
                 let function = self.lower_function(params, body)?;
                 ExprKind::Closure(function)
+            }
+            AstExpr::FunctionCall { func, args }
+                if matches!(func.as_ref(), AstExpr::Identifier(name) if name == "io_read_line") =>
+            {
+                if !args.is_empty() {
+                    return Err(self.error(format!(
+                        "io_read_line() esperaba 0 argumentos y recibió {}",
+                        args.len()
+                    )));
+                }
+                ExprKind::Builtin(Builtin::IoReadLine)
             }
             AstExpr::FunctionCall { func, args }
                 if matches!(func.as_ref(), AstExpr::Identifier(name) if name == "len") && args.len() == 1 =>
@@ -528,6 +545,23 @@ mod tests {
         let odd = hir.bindings.iter().find(|binding| binding.name == "odd").unwrap().id;
         assert_eq!(hir.functions[0].captures, vec![Capture { binding: odd, reads: true, writes: false }]);
         assert_eq!(hir.functions[1].captures, vec![Capture { binding: even, reads: true, writes: false }]);
+    }
+
+    #[test]
+    fn lowers_console_input_builtin_and_rejects_arguments() {
+        let mut lexer = crate::lexer::Lexer::new("let line = io_read_line();".to_string());
+        let tokens = lexer.tokenize().unwrap();
+        let mut parser = crate::parser::Parser::new(tokens);
+        let ast = parser.parse_program().unwrap();
+        let hir = lower(&ast).unwrap();
+        let StmtKind::Let { value, .. } = &hir.statements[0].kind else { panic!("expected let"); };
+        assert!(matches!(value.kind, ExprKind::Builtin(Builtin::IoReadLine)));
+
+        let mut lexer = crate::lexer::Lexer::new("io_read_line(1);".to_string());
+        let tokens = lexer.tokenize().unwrap();
+        let mut parser = crate::parser::Parser::new(tokens);
+        let ast = parser.parse_program().unwrap();
+        assert!(lower(&ast).unwrap_err().message.contains("esperaba 0 argumentos"));
     }
 
     #[test]

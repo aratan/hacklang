@@ -896,8 +896,11 @@ static const char *hl_filesystem_path(HlEnv *environment, HlValue path, const ch
     if (path.tag != HL_STRING || !path.as.string)
         hl_fail(environment, "filesystem: la ruta debe ser string");
     if (path.string_length == 0 || path.string_length > 4096
-        || memchr(path.as.string, '\\0', path.string_length) != NULL)
-        hl_fail(environment, "filesystem: ruta vacía, demasiado larga o con NUL");
+        || memchr(path.as.string, '\\0', path.string_length) != NULL) {
+        char message[192];
+        snprintf(message, sizeof(message), "%s: ruta vacía, demasiado larga o con NUL", operation);
+        hl_fail(environment, message);
+    }
     return path.as.string;
 }
 

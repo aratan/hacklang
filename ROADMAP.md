@@ -90,13 +90,12 @@ HackLang es un lenguaje de programación de propósito general. Debe permitir co
 
 ### P4 — E/S, ficheros y capacidades del sistema
 
-Estado: especificación inicial creada en [STANDARD_LIBRARY_SYSTEM_DESIGN.md](docs/STANDARD_LIBRARY_SYSTEM_DESIGN.md); implementación pendiente. Seguimiento: [issue #48](https://github.com/aratan/hacklang/issues/48). No asumir que las APIs descritas ya existen.
+Estado: especificación y primera implementación candidata en [PR #51](https://github.com/aratan/hacklang/pull/51); seguimiento global en [issue #48](https://github.com/aratan/hacklang/issues/48).
 
-Orden de implementación:
-1. Consola: `io_read_line()`, EOF y errores explícitos; conservar `print`.
-2. Ficheros: lectura, escritura sin sobrescritura implícita, existencia, metadatos y listado determinista.
-3. Argumentos de proceso y variables de entorno.
-4. Procesos: ejecutar, capturar stdout/stderr, códigos de salida y terminación controlada.
+- Consola: `io_read_line()` implementado en AST→HIR, checker, evaluador Rust y runtime C. Límite de 65.536 bytes, UTF-8, LF/CRLF, línea vacía, última línea sin LF y EOF explícito. Tests diferenciales de integración añadidos; **pendiente de CI verde y revisión antes de integrar**.
+- Ficheros: pendientes.
+- Argumentos de proceso y variables de entorno: pendientes.
+- Procesos: pendientes.
 
 Cada builtin debe tener contrato común en intérprete y runtime nativo, validación de aridad en HIR, límites de bytes/tiempo y pruebas diferenciales. Los ejemplos históricos de `prototypes/unsupported/` no son API funcional. No reabrir memoria/escape analysis.
 

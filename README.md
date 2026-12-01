@@ -206,7 +206,18 @@ Ejemplo de forma:
     "code": "HL-LEX-001",
     "phase": "lexing",
     "severity": "error",
-    "message": "Carácter inesperado: ' El subconjunto nativo incluye números, booleanos, cadenas, variables, operadores, ternarios, `if`, `while`, `break`/`continue`, `print`, arrays, mapas, lectura y asignación indexada (también anidada) y `len(x)` para strings, arrays y mapas. Las llamadas directas y dinámicas a funciones/closures están soportadas, incluidas capturas, llamadas de orden superior y recursión. Los builtins de sistema disponibles son `io_read_line()`, `fs_read(path)` y `fs_write(path, content)`; `len(x)` sigue siendo el builtin de colecciones.
+    "message": "Carácter inesperado: '@'",
+    "range": {
+      "start": 0,
+      "end": 1,
+      "line": 1,
+      "column": 1
+    }
+  }
+]
+```
+
+El subconjunto nativo incluye números, booleanos, cadenas, variables, operadores, ternarios, `if`, `while`, `break`/`continue`, `print`, arrays, mapas, lectura y asignación indexada (también anidada) y `len(x)` para strings, arrays y mapas. Las llamadas directas y dinámicas a funciones/closures están soportadas, incluidas capturas, llamadas de orden superior y recursión. Los builtins de sistema disponibles son `io_read_line()`, `fs_read(path)` y `fs_write(path, content)`; `len(x)` sigue siendo el builtin de colecciones.
 
 Para generar el ejecutable optimizado `hl`:
 

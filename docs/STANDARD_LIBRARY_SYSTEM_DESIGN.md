@@ -1,6 +1,6 @@
 # Diseño de la biblioteca estándar de sistema
 
-Estado: primera entrega de consola integrada en `main` mediante PR #51 (squash `b0c75b9`, CI #1491 verde). `io_read_line()` está disponible en intérprete Rust y backend nativo C. Filesystem, procesos y red siguen siendo diseño, no APIs disponibles.
+Estado: consola integrada en `main` mediante PR #51 (squash `b0c75b9`, CI #1491 verde). Filesystem fase 1 integrada mediante PR #52 (squash `7f12238`, CI #1526 verde). `io_read_line()`, `fs_read(path)` y `fs_write(path, content)` están disponibles en intérprete Rust y backend nativo C. Metadatos/listado, capacidades de ruta, procesos y red siguen pendientes.
 
 ## Principios
 

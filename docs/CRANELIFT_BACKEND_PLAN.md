@@ -22,10 +22,11 @@ Cranelift soporta x86-64, AArch64, s390x y riscv64. La primera implementación s
 - C0: spike de emisión de objeto nativo con `main() -> i32`; CI verde en el commit `6e1ab1b`.
 - C1 parcial: lowering de expresiones HIR numéricas (literales finitos y `+`, `-`, `*`, `/`) a `hl_entry() -> f64`.
 - C1 parcial ampliado: lowering de secuencias de sentencias numéricas con `let`, lectura de bindings, asignación, bloques y `return`. Los bindings se representan como valores SSA de Cranelift.
-- Test añadido para la secuencia `let a=6; let b=a+7; a=b*2; return a;`. Comprueba emisión de objeto ELF en Linux; todavía no ejecuta el objeto ni comprueba el valor devuelto.
+- Test de secuencia `let a=6; let b=a+7; a=b*2; return a;`: comprueba emisión de objeto ELF en Linux.
+- Test de ejecución real (Linux x86-64): genera `hl_entry()` para `6 * 7`, enlaza el objeto con `ld -shared`, comprueba el símbolo con `dlsym` y ejecuta la función mediante `dlopen`; el retorno verificado es `42.0`. No invoca GCC ni Clang.
 - No se soportan aún comparaciones, bool, if/while, funciones, llamadas, impresión ni I/O. Tampoco se compila un `hir::Program` completo ni está conectado a `hl build`.
-- CI del HEAD original verificada: workflow Rust CI #1454, resultado `success`.
-- La validación sigue limitada a la emisión de objeto y cabecera ELF; no ejecuta `hl_entry()` ni verifica el resultado.
+- CI del primer port limpio (#1558): compilación, tests, ejemplos y comparación de backends pasaron; release CLI y `cargo install` se estaban verificando al actualizar este documento.
+- CI del test de ejecución (#1559): type-check, build y tests unitarios pasaron; pruebas restantes en curso.
 
 ## Fases
 
@@ -34,8 +35,8 @@ Cranelift soporta x86-64, AArch64, s390x y riscv64. La primera implementación s
 - Crear `ObjectModule`.
 - Emitir una función `main() -> i32` que retorne cero.
 - Escribir el objeto mediante la API de `cranelift-object`.
-- Comprobar magic/formato, arquitectura y símbolo exportado usando el lector de objetos.
-- El test no invoca linker ni compilador C.
+- Comprobar cabecera ELF en el test Linux x86-64 y verificar el símbolo exportado mediante `dlsym`.
+- El test de ejecución invoca `ld` como linker del sistema, pero no invoca GCC ni Clang.
 
 ### C1 — HIR mínimo
 - Definir contrato de lowering HIR→Cranelift IR.

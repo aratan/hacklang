@@ -1359,6 +1359,9 @@ mod tests {
 
         let mut clone = HlCraneliftValue::boolean(false);
         assert_eq!(hl_cranelift_map_clone(context, &map, &mut clone), HL_RUNTIME_OK);
+        let mut equal_before_update = 0u8;
+        assert_eq!(hl_cranelift_value_equal_context(context, &map, &clone, &mut equal_before_update), HL_RUNTIME_OK);
+        assert_eq!(equal_before_update, 1);
         let updated = HlCraneliftValue::number(9090.0);
         assert_eq!(hl_cranelift_map_set(context, &map, &string_key, &updated), HL_RUNTIME_OK);
         assert_eq!(hl_cranelift_map_get(context, &clone, &string_key, &mut result), HL_RUNTIME_OK);
@@ -1372,6 +1375,11 @@ mod tests {
         let before = result;
         assert_eq!(hl_cranelift_map_get(context, &map, &missing, &mut result), HL_RUNTIME_KEY_NOT_FOUND);
         assert_eq!(result, before);
+        assert_eq!(hl_cranelift_map_set(context, &map, &missing, &string_key), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_map_len(context, &map, &mut length), HL_RUNTIME_OK);
+        assert_eq!(length, 3);
+        assert_eq!(hl_cranelift_map_get(context, &map, &missing, &mut result), HL_RUNTIME_OK);
+        assert_eq!(result, string_key);
         assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
     }
 

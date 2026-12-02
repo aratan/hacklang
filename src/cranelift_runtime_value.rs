@@ -738,6 +738,23 @@ fn context_values_equal(
             }
             Ok(true)
         }
+        HL_VALUE_MAP => {
+            if left.flags != 0 || right.flags != 0 { return Err(HL_RUNTIME_MALFORMED_VALUE); }
+            let left_entries = map_entries(context, &left)?;
+            let right_entries = map_entries(context, &right)?;
+            if left.payload == right.payload { return Ok(true); }
+            if left_entries.len() != right_entries.len() { return Ok(false); }
+            for ((left_key, left_value), (right_key, right_value)) in
+                left_entries.iter().copied().zip(right_entries.iter().copied())
+            {
+                if !context_values_equal(context, left_key, right_key, depth + 1)?
+                    || !context_values_equal(context, left_value, right_value, depth + 1)?
+                {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
         _ => Err(HL_RUNTIME_UNSUPPORTED_TAG),
     }
 }

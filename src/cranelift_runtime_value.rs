@@ -8,6 +8,7 @@ pub const HL_VALUE_NUMBER: u32 = 1;
 pub const HL_VALUE_BOOL: u32 = 2;
 pub const HL_VALUE_STRING: u32 = 3;
 pub const HL_VALUE_ARRAY: u32 = 4;
+pub const HL_VALUE_MAP: u32 = 5;
 pub const HL_RUNTIME_OK: i32 = 0;
 pub const HL_RUNTIME_NULL_POINTER: i32 = 1;
 pub const HL_RUNTIME_UNSUPPORTED_TAG: i32 = 2;
@@ -29,6 +30,14 @@ pub struct HlCraneliftValue {
     pub tag: u32,
     pub flags: u32,
     pub payload: u64,
+}
+
+/// C-compatible map entry; maps preserve insertion order and duplicate keys.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HlCraneliftMapEntry {
+    pub key: HlCraneliftValue,
+    pub value: HlCraneliftValue,
 }
 
 impl HlCraneliftValue {
@@ -190,6 +199,7 @@ pub struct HlCraneliftContext {
     heap_bytes: u64,
     strings: Vec<Vec<u8>>,
     arrays: Vec<Vec<HlCraneliftValue>>,
+    maps: Vec<Vec<(HlCraneliftValue, HlCraneliftValue)>>,
     error_code: i32,
     error_len: usize,
     error_message: [u8; 128],
@@ -234,6 +244,7 @@ pub extern "C" fn hl_cranelift_context_create(
             heap_bytes: 0,
             strings: Vec::new(),
             arrays: Vec::new(),
+            maps: Vec::new(),
             error_code: HL_RUNTIME_OK,
             error_len: 0,
             error_message: [0; 128],

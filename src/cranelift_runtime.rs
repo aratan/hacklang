@@ -1,7 +1,7 @@
 //! Provisional runtime-helper manifest for the experimental Cranelift backend.
 //!
-//! Central contract inventory. Scalar helpers are implemented in
-//! cranelift_runtime_value.rs; managed-value helpers remain proposals.
+//! Central contract inventory. Number/Bool, context and immutable UTF-8 string
+//! helpers are implemented in cranelift_runtime_value.rs; arrays/maps remain proposals.
 //! No helper is assumed to exist in native_runtime.c.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -12,7 +12,7 @@ pub enum HelperPhase {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RootEffect {
-    /// The helper neither reads nor retains managed HackLang values.
+    /// No GC roots are required across the call: it cannot collect or retain borrowed values.
     None,
     /// Caller must keep every input value live for the complete call.
     InputsMustBeRooted,

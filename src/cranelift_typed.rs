@@ -4,7 +4,7 @@
 //! `hl build`. It reuses the existing HIR and supports Number/Bool values,
 //! numeric arithmetic/comparisons, and ternary expressions.
 
-use std::path::Path;
+use std::{collections::HashMap, path::Path};
 
 use cranelift_codegen::ir::{condcodes::{FloatCC, IntCC}, types, AbiParam, InstBuilder};
 use cranelift_codegen::settings::{self, Configurable};
@@ -13,20 +13,26 @@ use cranelift_module::{default_libcall_names, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ValueType {
+pub(crate) enum ValueType {
     Number,
     Bool,
 }
 
 #[derive(Clone, Copy)]
-struct TypedValue {
-    value: cranelift_codegen::ir::Value,
-    ty: ValueType,
+pub(crate) struct TypedValue {
+    pub(crate) value: cranelift_codegen::ir::Value,
+    pub(crate) ty: ValueType,
 }
 
-fn lower_expression(
+pub(crate) type Values = HashMap<crate::hir::BindingId, TypedValue>;
+
+/// Shared expression lowering used by both the typed-expression and control-flow
+/// emitters. Bindings are supplied by the caller so expression semantics cannot
+/// drift between the two isolated Cranelift entry points.
+pub(crate) fn lower_expression(
     builder: &mut FunctionBuilder<'_>,
     expression: &crate::hir::Expression,
+    values: &Values,
 ) -> Result<TypedValue, String> {
     use crate::hir::{BinaryOp, ExprKind};
 
@@ -35,17 +41,16 @@ fn lower_expression(
             value: builder.ins().f64const(*value),
             ty: ValueType::Number,
         }),
-        ExprKind::Number(_) => Err("NaN e infinito no backend Cranelift aún no están soportados".into()),
+        ExprKind::Number(_) => Err("NaN e infinito en el backend Cranelift aún no están soportados".into()),
         ExprKind::Bool(value) => Ok(TypedValue {
-            value: {
-                let zero = builder.ins().iconst(types::I64, 0);
-                builder.ins().icmp_imm(if *value { IntCC::Equal } else { IntCC::NotEqual }, zero, 0)
-            },
+            value: builder.ins().iconst(types::I8, i64::from(*value)),
             ty: ValueType::Bool,
         }),
+        ExprKind::Read(binding) => values.get(binding).copied()
+            .ok_or_else(|| format!("Binding Cranelift {:?} no inicializado", binding)),
         ExprKind::Binary { op, left, right } => {
-            let left = lower_expression(builder, left)?;
-            let right = lower_expression(builder, right)?;
+            let left = lower_expression(builder, left, values)?;
+            let right = lower_expression(builder, right, values)?;
             if left.ty != right.ty {
                 return Err(format!(
                     "Tipos incompatibles en operación Cranelift: {:?} y {:?}",
@@ -78,22 +83,26 @@ fn lower_expression(
                         BinaryOp::NotEqual => FloatCC::NotEqual,
                         _ => unreachable!(),
                     };
-                    let value = builder.ins().fcmp(condition, left.value, right.value);
+                    let predicate = builder.ins().fcmp(condition, left.value, right.value);
+                    let one = builder.ins().iconst(types::I8, 1);
+                    let zero = builder.ins().iconst(types::I8, 0);
+                    let value = builder.ins().select(predicate, one, zero);
                     Ok(TypedValue { value, ty: ValueType::Bool })
                 }
             }
         }
         ExprKind::Ternary { condition, when_true, when_false } => {
-            let condition = lower_expression(builder, condition)?;
+            let condition = lower_expression(builder, condition, values)?;
             if condition.ty != ValueType::Bool {
                 return Err("La condición ternaria debe ser bool".into());
             }
-            let when_true = lower_expression(builder, when_true)?;
-            let when_false = lower_expression(builder, when_false)?;
+            let when_true = lower_expression(builder, when_true, values)?;
+            let when_false = lower_expression(builder, when_false, values)?;
             if when_true.ty != when_false.ty {
                 return Err("Las ramas ternarias deben tener el mismo tipo".into());
             }
-            let value = builder.ins().select(condition.value, when_true.value, when_false.value);
+            let condition_bit = builder.ins().icmp_imm_u(IntCC::NotEqual, condition.value, 0);
+            let value = builder.ins().select(condition_bit, when_true.value, when_false.value);
             Ok(TypedValue { value, ty: when_true.ty })
         }
         _ => Err(format!(
@@ -132,7 +141,7 @@ pub fn emit_typed_expression_object(
         let entry = builder.create_block();
         builder.switch_to_block(entry);
         builder.seal_block(entry);
-        let result = lower_expression(&mut builder, expression)?;
+        let result = lower_expression(&mut builder, expression, &Values::new())?;
         if result.ty != ValueType::Number {
             return Err("La expresión raíz del objeto debe producir number".into());
         }

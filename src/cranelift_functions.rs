@@ -13,7 +13,7 @@ use crate::{
     memory::{self, ActivationBindingSlot, MemoryPlan},
 };
 use crate::cranelift_typed::{TypedValue, ValueType, Values};
-use cranelift_codegen::ir::{condcodes::FloatCC, types, AbiParam, InstBuilder};
+use cranelift_codegen::ir::{condcodes::FloatCC, types, AbiParam, BlockArg, InstBuilder};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{default_libcall_names, Linkage, Module};
@@ -255,12 +255,46 @@ fn lower_expression_with_calls(
         ExprKind::Ternary { condition, when_true, when_false } => {
             let condition = lower_expression_with_calls(builder, condition, values, bindings, returns, function_refs, arities)?;
             if condition.ty != ValueType::Bool { return Err("La condición ternaria debe ser bool".into()); }
+
+            let known_types: HashMap<_, _> = values.iter()
+                .map(|(binding, value)| (*binding, value.ty)).collect();
+            let yes_type = infer_expression_type(when_true, &known_types, bindings, returns)?
+                .ok_or_else(|| "No se pudo inferir el tipo de la rama verdadera".to_string())?;
+            let no_type = infer_expression_type(when_false, &known_types, bindings, returns)?
+                .ok_or_else(|| "No se pudo inferir el tipo de la rama falsa".to_string())?;
+            if yes_type != no_type {
+                return Err("Las ramas ternarias deben tener el mismo tipo".into());
+            }
+            let result_cranelift_type = match yes_type {
+                ValueType::Number => types::F64,
+                ValueType::Bool => types::I8,
+            };
+            let then_block = builder.create_block();
+            let else_block = builder.create_block();
+            let merge_block = builder.create_block();
+            let result = builder.append_block_param(merge_block, result_cranelift_type);
+            let predicate = builder.ins().icmp_imm_u(
+                cranelift_codegen::ir::condcodes::IntCC::NotEqual,
+                condition.value,
+                0,
+            );
+            builder.ins().brif(predicate, then_block, &[], else_block, &[]);
+
+            builder.switch_to_block(then_block);
+            builder.seal_block(then_block);
             let yes = lower_expression_with_calls(builder, when_true, values, bindings, returns, function_refs, arities)?;
+            if yes.ty != yes_type { return Err("Tipo inesperado en la rama verdadera".into()); }
+            builder.ins().jump(merge_block, &[BlockArg::Value(yes.value)]);
+
+            builder.switch_to_block(else_block);
+            builder.seal_block(else_block);
             let no = lower_expression_with_calls(builder, when_false, values, bindings, returns, function_refs, arities)?;
-            if yes.ty != no.ty { return Err("Las ramas ternarias deben tener el mismo tipo".into()); }
-            let predicate = builder.ins().icmp_imm_u(cranelift_codegen::ir::condcodes::IntCC::NotEqual, condition.value, 0);
-            let value = builder.ins().select(predicate, yes.value, no.value);
-            Ok(TypedValue { value, ty: yes.ty })
+            if no.ty != no_type { return Err("Tipo inesperado en la rama falsa".into()); }
+            builder.ins().jump(merge_block, &[BlockArg::Value(no.value)]);
+
+            builder.switch_to_block(merge_block);
+            builder.seal_block(merge_block);
+            Ok(TypedValue { value: result, ty: yes_type })
         }
         _ => crate::cranelift_typed::lower_expression(builder, expression, values),
     }

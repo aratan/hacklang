@@ -58,9 +58,43 @@ const ALLOCATING: HelperEffects = HelperEffects {
     roots: RootEffect::InputsAndOutputMustBeRooted,
 };
 
+const CONTEXT_ALLOCATING: HelperEffects = HelperEffects {
+    allocates: true,
+    may_collect: false,
+    roots: RootEffect::None,
+};
+
 /// Scalar helpers are exported by the standalone Rust cdylib. Proposed managed
 /// aggregate helpers are not implemented/linkable.
 pub const HELPERS: &[RuntimeHelper] = &[
+    RuntimeHelper {
+        symbol: "hl_cranelift_context_create",
+        signature: "i32(u64 max_eval_steps, HlCraneliftContext **out_context)",
+        effects: CONTEXT_ALLOCATING,
+        failure: FailureMode::StatusWithoutOutputMutation,
+        phase: HelperPhase::ImplementedInProcess,
+    },
+    RuntimeHelper {
+        symbol: "hl_cranelift_context_destroy",
+        signature: "i32(HlCraneliftContext *context)",
+        effects: PURE,
+        failure: FailureMode::StatusWithoutOutputMutation,
+        phase: HelperPhase::ImplementedInProcess,
+    },
+    RuntimeHelper {
+        symbol: "hl_cranelift_context_consume_step",
+        signature: "i32(HlCraneliftContext *context)",
+        effects: PURE,
+        failure: FailureMode::StatusWithoutOutputMutation,
+        phase: HelperPhase::ImplementedInProcess,
+    },
+    RuntimeHelper {
+        symbol: "hl_cranelift_context_last_error",
+        signature: "i32(const HlCraneliftContext *context, uint8_t *message, size_t capacity, size_t *length, int32_t *error_code)",
+        effects: PURE,
+        failure: FailureMode::StatusWithoutOutputMutation,
+        phase: HelperPhase::ImplementedInProcess,
+    },
     RuntimeHelper {
         symbol: "hl_cranelift_value_truthy",
         signature: "i32(const HlCraneliftValue *value, uint8_t *out_bool)",
@@ -160,11 +194,15 @@ mod tests {
 
     #[test]
     fn allocating_helpers_declare_root_and_failure_contracts() {
-        for entry in HELPERS.iter().filter(|entry| entry.effects.allocates) {
-            assert!(entry.effects.may_collect);
+        for entry in HELPERS.iter().filter(|entry| entry.effects.allocates && entry.effects.may_collect) {
             assert_eq!(entry.effects.roots, RootEffect::InputsAndOutputMustBeRooted);
             assert_eq!(entry.failure, FailureMode::StatusWithContextDiagnostic);
             assert_eq!(entry.phase, HelperPhase::Proposed);
+        }
+        for entry in HELPERS.iter().filter(|entry| entry.effects.allocates && !entry.effects.may_collect) {
+            assert_eq!(entry.effects.roots, RootEffect::None);
+            assert_eq!(entry.failure, FailureMode::StatusWithoutOutputMutation);
+            assert_eq!(entry.phase, HelperPhase::ImplementedInProcess);
         }
     }
 

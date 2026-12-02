@@ -61,7 +61,7 @@ fn lower_expression(
                         BinaryOp::NotEqual => FloatCC::NotEqual,
                         _ => unreachable!(),
                     };
-                    Ok(TypedValue { value: builder.ins().fcmp(cc, left.value, right.value), ty: ValueType::Bool })
+                    let condition = builder.ins().fcmp(cc, left.value, right.value);\n                    let one = builder.ins().iconst(types::I8, 1);\n                    let zero = builder.ins().iconst(types::I8, 0);\n                    let value = builder.ins().select(condition, one, zero);\n                    Ok(TypedValue { value, ty: ValueType::Bool })
                 }
             }
         }
@@ -90,7 +90,7 @@ fn lower_statements(
                 }
                 values.insert(*binding, value);
             }
-            StmtKind::Block { statements, .. } => lower_statements(builder, statements, values)?,
+            StmtKind::Block { statements, .. } => {\n                let visible: std::collections::HashSet<_> = values.keys().copied().collect();\n                lower_statements(builder, statements, values)?;\n                values.retain(|binding, _| visible.contains(binding));\n            },
             StmtKind::If { condition, then_body, else_body, .. } => {
                 let condition = lower_expression(builder, condition, values)?;
                 if condition.ty != ValueType::Bool {
@@ -141,15 +141,6 @@ fn lower_statements(
         }
     }
     Ok(())
-}
-
-trait CraneliftValueType {
-    fn value_type(&self) -> cranelift_codegen::ir::Type;
-}
-impl CraneliftValueType for TypedValue {
-    fn value_type(&self) -> cranelift_codegen::ir::Type {
-        match self.ty { ValueType::Number => types::F64, ValueType::Bool => types::B1 }
-    }
 }
 
 /// Emit an object exporting `hl_entry() -> f64` from HIR statements.

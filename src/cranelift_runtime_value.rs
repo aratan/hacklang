@@ -640,6 +640,66 @@ pub extern "C" fn hl_cranelift_array_set(
     HL_RUNTIME_OK
 }
 
+fn context_values_equal(
+    context: &HlCraneliftContext,
+    left: HlCraneliftValue,
+    right: HlCraneliftValue,
+    depth: usize,
+) -> Result<bool, i32> {
+    if depth > 256 { return Err(HL_RUNTIME_RESOURCE_LIMIT); }
+    if left.tag != right.tag { return Ok(false); }
+    match left.tag {
+        HL_VALUE_NUMBER => {
+            if left.flags != 0 || right.flags != 0 { return Err(HL_RUNTIME_MALFORMED_VALUE); }
+            Ok(f64::from_bits(left.payload) == f64::from_bits(right.payload))
+        }
+        HL_VALUE_BOOL => {
+            if left.flags != 0 || right.flags != 0 || left.payload > 1 || right.payload > 1 {
+                return Err(HL_RUNTIME_MALFORMED_VALUE);
+            }
+            Ok(left.payload == right.payload)
+        }
+        HL_VALUE_STRING => {
+            Ok(string_bytes(context, &left)? == string_bytes(context, &right)?)
+        }
+        HL_VALUE_ARRAY => {
+            if left.flags != 0 || right.flags != 0 { return Err(HL_RUNTIME_MALFORMED_VALUE); }
+            if left.payload == right.payload { return Ok(true); }
+            let left_items = array_items(context, &left)?;
+            let right_items = array_items(context, &right)?;
+            if left_items.len() != right_items.len() { return Ok(false); }
+            for (left_item, right_item) in left_items.iter().copied().zip(right_items.iter().copied()) {
+                if !context_values_equal(context, left_item, right_item, depth + 1)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        _ => Err(HL_RUNTIME_UNSUPPORTED_TAG),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_value_equal_context(
+    context: *const HlCraneliftContext,
+    left: *const HlCraneliftValue,
+    right: *const HlCraneliftValue,
+    out_bool: *mut u8,
+) -> i32 {
+    if context.is_null() || left.is_null() || right.is_null() || out_bool.is_null() {
+        return HL_RUNTIME_NULL_POINTER;
+    }
+    let context = unsafe { &*context };
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
+    match context_values_equal(context, unsafe { *left }, unsafe { *right }, 0) {
+        Ok(equal) => {
+            unsafe { *out_bool = u8::from(equal); }
+            HL_RUNTIME_OK
+        }
+        Err(status) => status,
+    }
+}
+
 const _: () = {
     assert!(size_of::<HlCraneliftValue>() == 16);
     assert!(align_of::<HlCraneliftValue>() == 8);

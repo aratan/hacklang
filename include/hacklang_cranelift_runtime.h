@@ -53,6 +53,12 @@ int32_t hl_cranelift_context_last_error(
     int32_t *out_error_code
 );
 
+int32_t hl_cranelift_value_equal_context(
+    const HlCraneliftContext *context,
+    const HlCraneliftValue *left,
+    const HlCraneliftValue *right,
+    uint8_t *out_bool
+);
 int32_t hl_cranelift_array_new(
     HlCraneliftContext *context,
     const HlCraneliftValue *items,

@@ -439,7 +439,50 @@ mod tests {
         emit_numeric_statements_object(statements, &path)
             .expect("lower AST-derived HIR into Cranelift object");
         let object = std::fs::read(&path).expect("read generated object");
-        assert!(object.starts_with(b"\x7fELF"), "expected ELF object");
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            use std::ffi::{c_void, CString};
+            use std::os::raw::c_char;
+            use std::process::Command;
+
+            assert!(object.starts_with(b"\\x7fELF"), "expected ELF object");
+            let shared = path.with_extension("so");
+            let _ = std::fs::remove_file(&shared);
+            let link = Command::new("ld")
+                .arg("-shared")
+                .arg("-o")
+                .arg(&shared)
+                .arg(&path)
+                .output()
+                .expect("run system linker for AST-derived HIR object");
+            assert!(
+                link.status.success(),
+                "ld failed: {}",
+                String::from_utf8_lossy(&link.stderr)
+            );
+
+            #[link(name = "dl")]
+            unsafe extern "C" {
+                fn dlopen(filename: *const c_char, flags: i32) -> *mut c_void;
+                fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+                fn dlclose(handle: *mut c_void) -> i32;
+            }
+
+            let library_path = CString::new(shared.to_string_lossy().as_bytes())
+                .expect("library path contains no NUL");
+            let symbol = CString::new("hl_entry").expect("static symbol");
+            let handle = unsafe { dlopen(library_path.as_ptr(), 2) };
+            assert!(!handle.is_null(), "dlopen failed for AST-derived object");
+            let address = unsafe { dlsym(handle, symbol.as_ptr()) };
+            assert!(!address.is_null(), "hl_entry not found in AST-derived object");
+            let entry: unsafe extern "C" fn() -> f64 =
+                unsafe { std::mem::transmute(address) };
+            assert_eq!(unsafe { entry() }, 26.0, "AST/HIR native result mismatch");
+            assert_eq!(unsafe { dlclose(handle) }, 0, "dlclose failed");
+            std::fs::remove_file(&shared).expect("remove shared object");
+        }
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        assert!(!object.is_empty(), "expected a non-empty native object");
         std::fs::remove_file(path).expect("remove generated object");
     }
 

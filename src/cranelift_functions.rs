@@ -705,4 +705,19 @@ mod tests {
         assert!(error.contains("esperaba 1 argumentos y recibió 0"), "{error}");
         assert!(!path.exists(), "rejected program must not leave a partial object");
     }
+
+
+    #[test]
+    fn rejects_returning_a_closure_value() {
+        let source = "let factory = |x| (let inner = |y| x + y; return inner;);";
+        let mut lexer = Lexer::new(source.to_string());
+        let tokens = lexer.tokenize().unwrap();
+        let mut parser = Parser::new(tokens);
+        let ast = parser.parse_program().unwrap();
+        let program = hir::lower(&ast).unwrap();
+        let plan = memory::plan(&program);
+        let path = std::env::temp_dir().join(format!("hacklang-cranelift-escape-{}.o", std::process::id()));
+        assert!(emit_function_object(&program, &plan, &path).is_err());
+        assert!(!path.exists(), "escaping closure must not leave a partial object");
+    }
 }

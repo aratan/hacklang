@@ -51,13 +51,6 @@ const PURE: HelperEffects = HelperEffects {
     roots: RootEffect::None,
 };
 
-const ALLOCATING: HelperEffects = HelperEffects {
-    allocates: true,
-    // Conservative until the runtime's collection points are explicit in ABI.
-    may_collect: true,
-    roots: RootEffect::InputsAndOutputMustBeRooted,
-};
-
 const CONTEXT_ALLOCATING: HelperEffects = HelperEffects {
     allocates: true,
     may_collect: false,

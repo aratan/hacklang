@@ -10,6 +10,7 @@ use crate::{
     memory::{self, ActivationBindingSlot, MemoryPlan},
 };
 use crate::cranelift_typed::{TypedValue, ValueType, Values};
+use crate::cranelift_control::{lower_statements_with, LoopBlocks};
 use cranelift_codegen::ir::{condcodes::FloatCC, types, AbiParam, BlockArg, InstBuilder, MemFlagsData, StackSlotData, StackSlotKind};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
@@ -457,65 +458,33 @@ pub fn emit_function_object(
                     &arities, &cell_ptrs, &function_captures
                 )?),
                 None => {
-                    let mut reachable = true;
-                    for statement in &function.body.statements {
-                        if !reachable { break; }
-                        match &statement.kind {
-                            StmtKind::Let { binding, value } if bindings.contains_key(binding) => {}
-                            StmtKind::Let { binding, value } => {
-                                let lowered = lower_expression_with_calls(
-                                    &mut builder, value, &values, &bindings, &returns, &local_function_refs,
-                                    &arities, &cell_ptrs, &function_captures
-                                )?;
-                                if activation.cell_slots.contains_key(binding) {
-                                    if lowered.ty != ValueType::Number {
-                                        return Err(format!("La celda capturada {} debe contener number", binding.0));
-                                    }
-                                    let pointer = cell_ptrs.get(binding).copied()
-                                        .ok_or_else(|| format!("Falta celda planificada para local {}", binding.0))?;
-                                    builder.ins().store(MemFlagsData::new(), lowered.value, pointer, 0);
-                                } else {
-                                    values.insert(*binding, lowered);
+                    let mut loops: Vec<LoopBlocks> = Vec::new();
+                    let mut lower_expr = |builder: &mut FunctionBuilder<'_>, expression: &Expression, values: &Values| {
+                        lower_expression_with_calls(
+                            builder, expression, values, &bindings, &returns, &local_function_refs,
+                            &arities, &cell_ptrs, &function_captures
+                        )
+                    };
+                    let mut write_binding = |builder: &mut FunctionBuilder<'_>, binding: BindingId, lowered: TypedValue, values: &mut Values| {
+                        if let Some(pointer) = cell_ptrs.get(&binding).copied() {
+                            if lowered.ty != ValueType::Number {
+                                return Err("Las celdas compartidas Cranelift de esta fase requieren number".into());
+                            }
+                            builder.ins().store(MemFlagsData::new(), lowered.value, pointer, 0);
+                        } else {
+                            if let Some(previous) = values.get(&binding) {
+                                if previous.ty != lowered.ty {
+                                    return Err("Cambio de tipo en asignación Cranelift".into());
                                 }
                             }
-                            StmtKind::Assign { binding, value } => {
-                                let lowered = lower_expression_with_calls(
-                                    &mut builder, value, &values, &bindings, &returns, &local_function_refs,
-                                    &arities, &cell_ptrs, &function_captures
-                                )?;
-                                if let Some(pointer) = cell_ptrs.get(binding).copied() {
-                                    if lowered.ty != ValueType::Number {
-                                        return Err("Las celdas compartidas Cranelift de esta fase requieren number".into());
-                                    }
-                                    builder.ins().store(MemFlagsData::new(), lowered.value, pointer, 0);
-                                } else {
-                                    let previous = values.get(binding).ok_or_else(|| format!("Binding {} no inicializado", binding.0))?;
-                                    if previous.ty != lowered.ty { return Err("Cambio de tipo en asignación Cranelift".into()); }
-                                    values.insert(*binding, lowered);
-                                }
-                            }
-                            StmtKind::Return(expression) => {
-                                let lowered = lower_expression_with_calls(
-                                    &mut builder, expression, &values, &bindings, &returns, &local_function_refs,
-                                    &arities, &cell_ptrs, &function_captures
-                                )?;
-                                let result = match lowered.ty {
-                                    ValueType::Number => lowered.value,
-                                    ValueType::Bool => {
-                                        let condition = builder.ins().icmp_imm_u(
-                                            cranelift_codegen::ir::condcodes::IntCC::NotEqual, lowered.value, 0);
-                                        let yes = builder.ins().f64const(1.0);
-                                        let no = builder.ins().f64const(0.0);
-                                        builder.ins().select(condition, yes, no)
-                                    }
-                                };
-                                builder.ins().return_(&[result]);
-                                reachable = false;
-                            }
-                            StmtKind::Block { .. } => return Err("Bloques anidados dentro de una función Cranelift aún no están soportados".into()),
-                            other => return Err(format!("Sentencia Cranelift no soportada en función con capturas: {:?}", other)),
+                            values.insert(binding, lowered);
                         }
-                    }
+                        Ok(())
+                    };
+                    let reachable = lower_statements_with(
+                        &mut builder, &function.body.statements, &mut values, &mut loops,
+                        &mut lower_expr, &mut write_binding
+                    )?;
                     if reachable {
                         Some(TypedValue { value: builder.ins().f64const(0.0), ty: ValueType::Number })
                     } else {

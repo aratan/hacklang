@@ -18,14 +18,34 @@ enum {
     HL_RUNTIME_NULL_POINTER = 1,
     HL_RUNTIME_UNSUPPORTED_TAG = 2,
     HL_RUNTIME_MALFORMED_VALUE = 3,
-    HL_RUNTIME_DIVISION_BY_ZERO = 4
+    HL_RUNTIME_DIVISION_BY_ZERO = 4,
+    HL_RUNTIME_OUT_OF_MEMORY = 5,
+    HL_RUNTIME_INVALID_LIMIT = 6,
+    HL_RUNTIME_RESOURCE_LIMIT = 7,
+    HL_RUNTIME_BUFFER_TOO_SMALL = 8
 };
+
+typedef struct HlCraneliftContext HlCraneliftContext;
 
 typedef struct HlCraneliftValue {
     uint32_t tag;
     uint32_t flags;
     uint64_t payload;
 } HlCraneliftValue;
+
+int32_t hl_cranelift_context_create(
+    uint64_t max_eval_steps,
+    HlCraneliftContext **out_context
+);
+int32_t hl_cranelift_context_destroy(HlCraneliftContext *context);
+int32_t hl_cranelift_context_consume_step(HlCraneliftContext *context);
+int32_t hl_cranelift_context_last_error(
+    const HlCraneliftContext *context,
+    uint8_t *out_message,
+    size_t capacity,
+    size_t *out_length,
+    int32_t *out_error_code
+);
 
 int32_t hl_cranelift_value_truthy(
     const HlCraneliftValue *value,

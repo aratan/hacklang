@@ -29,6 +29,22 @@ int main(void) {
     uint8_t truth = 0;
 
     if (!check_truthy_signature || !check_add_signature) return 1;
+
+    HlCraneliftContext *context = NULL;
+    if (hl_cranelift_context_create(2, &context) != HL_RUNTIME_OK || context == NULL) return 10;
+    if (hl_cranelift_context_consume_step(context) != HL_RUNTIME_OK) return 11;
+    if (hl_cranelift_context_consume_step(context) != HL_RUNTIME_OK) return 12;
+    if (hl_cranelift_context_consume_step(context) != HL_RUNTIME_RESOURCE_LIMIT) return 13;
+    uint8_t diagnostic[128] = {0};
+    size_t diagnostic_length = 0;
+    int32_t diagnostic_code = 0;
+    if (hl_cranelift_context_last_error(context, diagnostic, sizeof(diagnostic),
+            &diagnostic_length, &diagnostic_code) != HL_RUNTIME_OK) return 14;
+    if (diagnostic_code != HL_RUNTIME_RESOURCE_LIMIT) return 15;
+    if (diagnostic_length != strlen("evaluation step budget exceeded")) return 16;
+    if (memcmp(diagnostic, "evaluation step budget exceeded", diagnostic_length) != 0) return 17;
+    if (hl_cranelift_context_destroy(context) != HL_RUNTIME_OK) return 18;
+
     if (hl_cranelift_number_add(&left, &right, &result) != HL_RUNTIME_OK) return 2;
 
     double actual = 0.0;

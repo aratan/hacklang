@@ -148,6 +148,60 @@ fn infer_expression_type(
     })
 }
 
+fn infer_statement_return_type(
+    statements: &[Statement],
+    values: &mut HashMap<BindingId, ValueType>,
+    bindings: &HashMap<BindingId, FunctionId>,
+    returns: &HashMap<FunctionId, ValueType>,
+) -> Result<Option<ValueType>, String> {
+    let mut result = None;
+    for statement in statements {
+        let found = match &statement.kind {
+            StmtKind::Let { binding, value } if matches!(value.kind, ExprKind::Closure(_)) => None,
+            StmtKind::Let { binding, value } => {
+                if let Some(ty) = infer_expression_type(value, values, bindings, returns)? {
+                    values.insert(*binding, ty);
+                }
+                None
+            }
+            StmtKind::Assign { binding, value } => {
+                if let Some(ty) = infer_expression_type(value, values, bindings, returns)? {
+                    values.insert(*binding, ty);
+                }
+                None
+            }
+            StmtKind::Return(expression) => infer_expression_type(expression, values, bindings, returns)?,
+            StmtKind::Block { statements, .. } => {
+                let mut nested = values.clone();
+                infer_statement_return_type(statements, &mut nested, bindings, returns)?
+            }
+            StmtKind::If { then_body, else_body, .. } => {
+                let mut yes = values.clone();
+                let mut no = values.clone();
+                let a = infer_statement_return_type(then_body, &mut yes, bindings, returns)?;
+                let b = infer_statement_return_type(else_body, &mut no, bindings, returns)?;
+                match (a, b) {
+                    (Some(a), Some(b)) if a != b => return Err("Las ramas de retorno de una función deben tener el mismo tipo".into()),
+                    (Some(a), _) | (_, Some(a)) => Some(a),
+                    _ => None,
+                }
+            }
+            StmtKind::While { body, .. } => {
+                let mut nested = values.clone();
+                infer_statement_return_type(body, &mut nested, bindings, returns)?
+            }
+            _ => None,
+        };
+        if let Some(ty) = found {
+            if result.is_some_and(|previous| previous != ty) {
+                return Err("Una función no puede devolver tipos incompatibles en distintas rutas".into());
+            }
+            result = Some(ty);
+        }
+    }
+    Ok(result)
+}
+
 fn infer_return_types(
     program: &Program,
     bindings: &HashMap<BindingId, FunctionId>,
@@ -170,12 +224,9 @@ fn infer_return_types(
                 None if function.body.statements.is_empty() && function.body.implicit_zero_return => {
                     Some(ValueType::Number)
                 }
-                None if function.body.statements.iter().any(|statement|
-                    matches!(statement.kind, StmtKind::Return(_))) => Some(ValueType::Number),
-                None => return Err(format!(
-                    "FunctionId {} aún requiere lowering de cuerpo con sentencias",
-                    function.id.0
-                )),
+                None => infer_statement_return_type(
+                    &function.body.statements, &mut values, bindings, &returns
+                )?.or_else(|| if function.body.implicit_zero_return { Some(ValueType::Number) } else { None }),
             };
             if let Some(ty) = inferred {
                 if returns.get(&function.id) != Some(&ty) {

@@ -770,11 +770,11 @@ mod tests {
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         assert_eq!(
             run_function(
-                "let factory = |x| (let mutate = |flag| (if (flag > 0) (x = x + 1;) else (x = x + 2;); { x = x + 3; }; return x;); return mutate(1) + mutate(0););",
+                "let factory = |x| (let mutate = |flag| (if (flag > 0) (x = x + 1;) else (x = x + 2;); (x = x + 3;); return x;); return mutate(1) + mutate(0););",
                 0,
                 10.0,
             ),
-            30.0,
+            33.0,
         );
     }
 

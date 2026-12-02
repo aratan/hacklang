@@ -466,6 +466,38 @@ fn allocate_array(
     Ok(HlCraneliftValue { tag: HL_VALUE_ARRAY, flags: 0, payload: handle })
 }
 
+fn map_entries<'a>(
+    context: &'a HlCraneliftContext,
+    value: &HlCraneliftValue,
+) -> Result<&'a [(HlCraneliftValue, HlCraneliftValue)], i32> {
+    if value.tag != HL_VALUE_MAP { return Err(HL_RUNTIME_UNSUPPORTED_TAG); }
+    if value.flags != 0 || value.payload == 0 { return Err(HL_RUNTIME_MALFORMED_VALUE); }
+    let index = usize::try_from(value.payload - 1).map_err(|_| HL_RUNTIME_MALFORMED_VALUE)?;
+    context.maps.get(index).map(Vec::as_slice).ok_or(HL_RUNTIME_MALFORMED_VALUE)
+}
+
+fn allocate_map(
+    context: &mut HlCraneliftContext,
+    entries: Vec<(HlCraneliftValue, HlCraneliftValue)>,
+) -> Result<HlCraneliftValue, i32> {
+    let descriptor = size_of::<Vec<(HlCraneliftValue, HlCraneliftValue)>>() as u64;
+    let entry_count = u64::try_from(entries.len()).map_err(|_| HL_RUNTIME_INVALID_LIMIT)?;
+    let entry_bytes = entry_count
+        .checked_mul(size_of::<(HlCraneliftValue, HlCraneliftValue)>() as u64)
+        .ok_or(HL_RUNTIME_INVALID_LIMIT)?;
+    let charge = descriptor.checked_add(entry_bytes).ok_or(HL_RUNTIME_INVALID_LIMIT)?;
+    if charge > context.max_heap_bytes.saturating_sub(context.heap_bytes) {
+        context.set_error(HL_RUNTIME_RESOURCE_LIMIT, b"runtime aggregate heap budget exceeded");
+        return Err(HL_RUNTIME_RESOURCE_LIMIT);
+    }
+    context.maps.try_reserve(1).map_err(|_| HL_RUNTIME_OUT_OF_MEMORY)?;
+    let handle = context.maps.len().checked_add(1)
+        .and_then(|n| u64::try_from(n).ok()).ok_or(HL_RUNTIME_INVALID_LIMIT)?;
+    context.maps.push(entries);
+    context.heap_bytes += charge;
+    Ok(HlCraneliftValue { tag: HL_VALUE_MAP, flags: 0, payload: handle })
+}
+
 fn clone_context_value(
     context: &mut HlCraneliftContext,
     value: HlCraneliftValue,
@@ -497,6 +529,23 @@ fn clone_context_value(
                 cloned.push(clone_context_value(context, item, depth + 1)?);
             }
             allocate_array(context, cloned)
+        }
+        HL_VALUE_MAP => {
+            let index = usize::try_from(value.payload.checked_sub(1).ok_or(HL_RUNTIME_MALFORMED_VALUE)?)
+                .map_err(|_| HL_RUNTIME_MALFORMED_VALUE)?;
+            if value.flags != 0 || index >= context.maps.len() { return Err(HL_RUNTIME_MALFORMED_VALUE); }
+            let source = &context.maps[index];
+            let mut snapshot = Vec::new();
+            snapshot.try_reserve_exact(source.len()).map_err(|_| HL_RUNTIME_OUT_OF_MEMORY)?;
+            snapshot.extend_from_slice(source);
+            let mut cloned = Vec::new();
+            cloned.try_reserve_exact(snapshot.len()).map_err(|_| HL_RUNTIME_OUT_OF_MEMORY)?;
+            for (key, item) in snapshot {
+                let key = clone_context_value(context, key, depth + 1)?;
+                let item = clone_context_value(context, item, depth + 1)?;
+                cloned.push((key, item));
+            }
+            allocate_map(context, cloned)
         }
         _ => Err(HL_RUNTIME_UNSUPPORTED_TAG),
     }

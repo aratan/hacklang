@@ -3,7 +3,10 @@
 
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod tests {
-    use crate::cranelift_runtime_value::HlCraneliftValue;
+    use crate::cranelift_runtime_value::{
+        hl_cranelift_context_create, hl_cranelift_context_destroy, hl_cranelift_context_last_error,
+        HlCraneliftContext, HlCraneliftValue, HL_RUNTIME_RESOURCE_LIMIT,
+    };
     use cranelift_codegen::ir::{types, AbiParam, InstBuilder};
     use cranelift_codegen::settings::{self, Configurable};
     use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
@@ -47,6 +50,17 @@ mod tests {
         let entry = module.declare_function("hl_entry", Linkage::Export, &entry_signature)
             .map_err(|error| error.to_string())?;
 
+        let mut step_signature = module.make_signature();
+        step_signature.params.push(AbiParam::new(pointer));
+        step_signature.returns.push(AbiParam::new(types::I32));
+        let step_helper = module.declare_function(
+            "hl_cranelift_context_consume_step",
+            Linkage::Import,
+            &step_signature,
+        ).map_err(|error| error.to_string())?;
+        let step_entry = module.declare_function("hl_consume_step", Linkage::Export, &step_signature)
+            .map_err(|error| error.to_string())?;
+
         let frontend_config = module.target_config();
         let mut context = module.make_context();
         context.func.signature = entry_signature;
@@ -67,6 +81,27 @@ mod tests {
 
         module.define_function(entry, &mut context).map_err(|error| error.to_string())?;
         module.clear_context(&mut context);
+
+        let frontend_config = module.target_config();
+        let mut step_context = module.make_context();
+        step_context.func.signature = step_signature;
+        let mut step_builder_context = FunctionBuilderContext::new();
+        {
+            let mut builder = FunctionBuilder::new(&mut step_context.func, &mut step_builder_context);
+            let block = builder.create_block();
+            builder.append_block_params_for_function_params(block);
+            builder.switch_to_block(block);
+            builder.seal_block(block);
+            let arguments = builder.block_params(block).to_vec();
+            let local_helper = module.declare_func_in_func(step_helper, builder.func);
+            let call = builder.ins().call(local_helper, &arguments);
+            let status = builder.inst_results(call)[0];
+            builder.ins().return_(&[status]);
+            builder.finalize(frontend_config);
+        }
+        module.define_function(step_entry, &mut step_context).map_err(|error| error.to_string())?;
+        module.clear_context(&mut step_context);
+
         let object = module.finish().object.write().map_err(|error| error.to_string())?;
         std::fs::write(output, object).map_err(|error| error.to_string())
     }
@@ -130,6 +165,30 @@ mod tests {
         let status = unsafe { entry(&left, &right, &mut output) };
         assert_eq!(status, 0);
         assert_eq!(output.as_number(), Some(13.0));
+
+        let step_symbol = CString::new("hl_consume_step").unwrap();
+        let step_address = unsafe { dlsym(handle, step_symbol.as_ptr()) };
+        assert!(!step_address.is_null(), "generated hl_consume_step symbol missing");
+        let consume_step: unsafe extern "C" fn(*mut HlCraneliftContext) -> i32 =
+            unsafe { std::mem::transmute(step_address) };
+        let mut runtime_context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(2, &mut runtime_context), 0);
+        assert_eq!(unsafe { consume_step(runtime_context) }, 0);
+        assert_eq!(unsafe { consume_step(runtime_context) }, 0);
+        assert_eq!(unsafe { consume_step(runtime_context) }, HL_RUNTIME_RESOURCE_LIMIT);
+        let mut message = [0u8; 128];
+        let mut message_length = 0usize;
+        let mut error_code = 0i32;
+        assert_eq!(
+            hl_cranelift_context_last_error(
+                runtime_context, message.as_mut_ptr(), message.len(),
+                &mut message_length, &mut error_code
+            ),
+            0
+        );
+        assert_eq!(error_code, HL_RUNTIME_RESOURCE_LIMIT);
+        assert_eq!(&message[..message_length], b"evaluation step budget exceeded");
+        assert_eq!(hl_cranelift_context_destroy(runtime_context), 0);
 
         assert_eq!(unsafe { dlclose(handle) }, 0);
         std::fs::remove_file(object).expect("remove generated object");

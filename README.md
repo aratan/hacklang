@@ -2,6 +2,10 @@
 
 HackLang es un lenguaje pequeño con frontend e intérprete en Rust y un backend nativo experimental/operativo para un subconjunto del lenguaje. El ejecutable de la herramienta se llama `hl`.
 
+## Aprende a usar HackLang
+
+Consulta la [Guía de usuario](docs/GUIA_USUARIO.md) para instalar HackLang, escribir tu primer programa, aprender la sintaxis, conocer los comandos, distinguir el intérprete del backend nativo y entender las capacidades, ventajas y limitaciones de la versión 0.1.0.
+
 ## Estado del proyecto
 
 HackLang ya permite:

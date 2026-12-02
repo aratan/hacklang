@@ -671,6 +671,19 @@ mod tests {
     }
 
     #[test]
+    fn nested_closures_share_a_mutable_capture_cell_across_calls() {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        assert_eq!(
+            run_function(
+                "let factory = |x| { let add = |y| { x = x + y; return x; }; return add(1) + add(2); };",
+                0,
+                10.0,
+            ),
+            24.0,
+        );
+    }
+
+    #[test]
     fn rejects_mutable_captures_instead_of_copying_them() {
         let mut lexer = Lexer::new("let outer = 3; let read_outer = |x| outer + x;".to_string());
         let tokens = lexer.tokenize().unwrap();

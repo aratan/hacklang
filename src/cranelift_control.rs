@@ -122,6 +122,14 @@ fn lower_statements(
                 visible.sort_unstable();
                 let then_block = builder.create_block();
                 let else_block = builder.create_block();
+                let merge_block = builder.create_block();
+                let merge_params: Vec<_> = visible.iter().map(|binding| {
+                    let ty = match values[binding].ty {
+                        ValueType::Number => types::F64,
+                        ValueType::Bool => types::I8,
+                    };
+                    (*binding, builder.append_block_param(merge_block, ty))
+                }).collect();
                 let condition_bit = builder.ins().icmp_imm_u(IntCC::NotEqual, condition.value, 0);
                 builder.ins().brif(condition_bit, then_block, &[], else_block, &[]);
 
@@ -129,39 +137,29 @@ fn lower_statements(
                 builder.seal_block(then_block);
                 let mut then_values = values.clone();
                 let then_reachable = lower_statements(builder, then_body, &mut then_values, loops)?;
-                let then_end = if then_reachable { builder.current_block() } else { None };
+                if then_reachable {
+                    let args = block_arguments(&then_values, &visible)?;
+                    builder.ins().jump(merge_block, &args);
+                }
 
                 builder.switch_to_block(else_block);
                 builder.seal_block(else_block);
                 let mut else_values = values.clone();
                 let else_reachable = lower_statements(builder, else_body, &mut else_values, loops)?;
-                let else_end = if else_reachable { builder.current_block() } else { None };
+                if else_reachable {
+                    let args = block_arguments(&else_values, &visible)?;
+                    builder.ins().jump(merge_block, &args);
+                }
 
+                builder.switch_to_block(merge_block);
+                builder.seal_block(merge_block);
                 if !then_reachable && !else_reachable {
+                    // This block has no incoming edge; terminate it so the IR
+                    // remains valid while preserving the unreachable flow state.
+                    let zero = builder.ins().f64const(0.0);
+                    builder.ins().return_(&[zero]);
                     reachable = false;
                 } else {
-                    let merge_block = builder.create_block();
-                    let merge_params: Vec<_> = visible.iter().map(|binding| {
-                        let ty = match values[binding].ty {
-                            ValueType::Number => types::F64,
-                            ValueType::Bool => types::I8,
-                        };
-                        (*binding, builder.append_block_param(merge_block, ty))
-                    }).collect();
-
-                    if let Some(end_block) = then_end {
-                        let args = block_arguments(&then_values, &visible)?;
-                        builder.switch_to_block(end_block);
-                        builder.ins().jump(merge_block, &args);
-                    }
-                    if let Some(end_block) = else_end {
-                        let args = block_arguments(&else_values, &visible)?;
-                        builder.switch_to_block(end_block);
-                        builder.ins().jump(merge_block, &args);
-                    }
-
-                    builder.switch_to_block(merge_block);
-                    builder.seal_block(merge_block);
                     let incoming = if then_reachable { &then_values } else { &else_values };
                     for (binding, parameter) in merge_params {
                         let ty = incoming[&binding].ty;

@@ -6,6 +6,7 @@ use core::mem::{align_of, offset_of, size_of};
 
 pub const HL_VALUE_NUMBER: u32 = 1;
 pub const HL_VALUE_BOOL: u32 = 2;
+pub const HL_VALUE_STRING: u32 = 3;
 pub const HL_RUNTIME_OK: i32 = 0;
 pub const HL_RUNTIME_NULL_POINTER: i32 = 1;
 pub const HL_RUNTIME_UNSUPPORTED_TAG: i32 = 2;
@@ -15,6 +16,7 @@ pub const HL_RUNTIME_OUT_OF_MEMORY: i32 = 5;
 pub const HL_RUNTIME_INVALID_LIMIT: i32 = 6;
 pub const HL_RUNTIME_RESOURCE_LIMIT: i32 = 7;
 pub const HL_RUNTIME_BUFFER_TOO_SMALL: i32 = 8;
+pub const HL_RUNTIME_INVALID_UTF8: i32 = 9;
 
 /// C-compatible scalar. Number payloads are IEEE-754 f64 bits; Bool is 0 or 1.
 /// Reserved flags must be zero.
@@ -181,6 +183,9 @@ pub extern "C" fn hl_cranelift_number_div(
 pub struct HlCraneliftContext {
     max_eval_steps: u64,
     eval_steps: u64,
+    max_heap_bytes: u64,
+    heap_bytes: u64,
+    strings: Vec<Vec<u8>>,
     error_code: i32,
     error_len: usize,
     error_message: [u8; 128],
@@ -200,12 +205,13 @@ impl HlCraneliftContext {
 #[unsafe(no_mangle)]
 pub extern "C" fn hl_cranelift_context_create(
     max_eval_steps: u64,
+    max_heap_bytes: u64,
     out_context: *mut *mut HlCraneliftContext,
 ) -> i32 {
     if out_context.is_null() {
         return HL_RUNTIME_NULL_POINTER;
     }
-    if max_eval_steps == 0 {
+    if max_eval_steps == 0 || max_heap_bytes == 0 {
         return HL_RUNTIME_INVALID_LIMIT;
     }
     let layout = std::alloc::Layout::new::<HlCraneliftContext>();
@@ -220,6 +226,9 @@ pub extern "C" fn hl_cranelift_context_create(
         context.write(HlCraneliftContext {
             max_eval_steps,
             eval_steps: 0,
+            max_heap_bytes,
+            heap_bytes: 0,
+            strings: Vec::new(),
             error_code: HL_RUNTIME_OK,
             error_len: 0,
             error_message: [0; 128],
@@ -386,7 +395,7 @@ mod tests {
     #[test]
     fn context_enforces_step_budget_and_returns_diagnostic() {
         let mut context = core::ptr::null_mut();
-        assert_eq!(hl_cranelift_context_create(2, &mut context), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_context_create(2, 1024, &mut context), HL_RUNTIME_OK);
         assert!(!context.is_null());
         assert_eq!(hl_cranelift_context_consume_step(context), HL_RUNTIME_OK);
         assert_eq!(hl_cranelift_context_consume_step(context), HL_RUNTIME_OK);
@@ -408,15 +417,15 @@ mod tests {
     fn context_creation_failure_preserves_output_pointer() {
         let sentinel = 1usize as *mut HlCraneliftContext;
         let mut context = sentinel;
-        assert_eq!(hl_cranelift_context_create(0, &mut context), HL_RUNTIME_INVALID_LIMIT);
+        assert_eq!(hl_cranelift_context_create(0, 1024, &mut context), HL_RUNTIME_INVALID_LIMIT);
         assert_eq!(context, sentinel);
-        assert_eq!(hl_cranelift_context_create(1, core::ptr::null_mut()), HL_RUNTIME_NULL_POINTER);
+        assert_eq!(hl_cranelift_context_create(1, 1024, core::ptr::null_mut()), HL_RUNTIME_NULL_POINTER);
     }
 
     #[test]
     fn context_error_buffer_failure_preserves_outputs() {
         let mut context = core::ptr::null_mut();
-        assert_eq!(hl_cranelift_context_create(1, &mut context), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_context_create(1, 1024, &mut context), HL_RUNTIME_OK);
         assert_eq!(hl_cranelift_context_consume_step(context), HL_RUNTIME_OK);
         assert_eq!(hl_cranelift_context_consume_step(context), HL_RUNTIME_RESOURCE_LIMIT);
         let mut byte = 0x55;

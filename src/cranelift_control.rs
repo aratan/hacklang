@@ -410,6 +410,74 @@ mod tests {
     }
 
     #[test]
+    fn lowers_if_without_else_and_returns_from_branches() {
+        let no_else = vec![
+            statement(0, StmtKind::If {
+                condition: Expression { id: ExprId(0), kind: ExprKind::Bool(true) },
+                then_scope: ScopeId(1),
+                then_body: vec![statement(1, StmtKind::Return(number(1, 41.0)))],
+                else_scope: None,
+                else_body: vec![],
+            }),
+            statement(2, StmtKind::Return(number(2, 99.0))),
+        ];
+        let both_return = vec![
+            statement(0, StmtKind::If {
+                condition: binary(2, BinaryOp::Greater, number(0, 2.0), number(1, 1.0)),
+                then_scope: ScopeId(1),
+                then_body: vec![statement(3, StmtKind::Return(number(3, 3.0)))],
+                else_scope: Some(ScopeId(2)),
+                else_body: vec![statement(4, StmtKind::Return(number(4, 4.0)))],
+            }),
+        ];
+        let not_equal = vec![
+            statement(0, StmtKind::If {
+                condition: binary(2, BinaryOp::NotEqual, number(0, 1.0), number(1, 1.0)),
+                then_scope: ScopeId(1),
+                then_body: vec![statement(3, StmtKind::Return(number(3, 5.0)))],
+                else_scope: Some(ScopeId(2)),
+                else_body: vec![statement(4, StmtKind::Return(number(4, 6.0)))],
+            }),
+        ];
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            assert_eq!(run_native(&no_else), 41.0);
+            assert_eq!(run_native(&both_return), 3.0);
+            assert_eq!(run_native(&not_equal), 6.0);
+        }
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        {
+            for (index, program) in [&no_else, &both_return, &not_equal].iter().enumerate() {
+                let path = std::env::temp_dir().join(format!("hacklang-cranelift-branch-portable-{index}.o"));
+                emit_control_flow_object(program, &path).expect("emit branch object");
+                assert!(!std::fs::read(&path).expect("read object").is_empty());
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+
+    #[test]
+    fn lowers_all_numeric_arithmetic_operators() {
+        let expression = binary(
+            5, BinaryOp::Div,
+            binary(3, BinaryOp::Mul,
+                binary(2, BinaryOp::Sub, number(0, 20.0), number(1, 5.0)),
+                number(4, 2.0)),
+            number(6, 3.0),
+        );
+        let program = vec![statement(0, StmtKind::Return(expression))];
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        assert_eq!(run_native(&program), 10.0);
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        {
+            let path = std::env::temp_dir().join("hacklang-cranelift-arithmetic-portable.o");
+            emit_control_flow_object(&program, &path).expect("emit arithmetic object");
+            assert!(!std::fs::read(&path).expect("read object").is_empty());
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[test]
     fn rejects_non_boolean_if_and_while_conditions() {
         let bad_if = vec![statement(0, StmtKind::If {
             condition: number(0, 1.0), then_scope: ScopeId(1), then_body: vec![],

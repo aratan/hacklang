@@ -8,6 +8,10 @@ _Static_assert(_Alignof(HlCraneliftValue) == 8, "HlCraneliftValue alignment");
 _Static_assert(offsetof(HlCraneliftValue, tag) == 0, "tag offset");
 _Static_assert(offsetof(HlCraneliftValue, flags) == 4, "flags offset");
 _Static_assert(offsetof(HlCraneliftValue, payload) == 8, "payload offset");
+_Static_assert(sizeof(HlCraneliftMapEntry) == 32, "HlCraneliftMapEntry size");
+_Static_assert(_Alignof(HlCraneliftMapEntry) == 8, "HlCraneliftMapEntry alignment");
+_Static_assert(offsetof(HlCraneliftMapEntry, key) == 0, "map key offset");
+_Static_assert(offsetof(HlCraneliftMapEntry, value) == 16, "map value offset");
 
 typedef int32_t (*truthy_fn)(const HlCraneliftValue *, uint8_t *);
 typedef int32_t (*binary_fn)(const HlCraneliftValue *, const HlCraneliftValue *, HlCraneliftValue *);
@@ -103,6 +107,33 @@ int main(void) {
     if (clone_first.tag != HL_VALUE_NUMBER || clone_first_number != 5.0) return 43;
     uint8_t arrays_equal = 1;
     if (hl_cranelift_value_equal_context(string_context, &array_value, &array_clone, &arrays_equal) != HL_RUNTIME_OK || arrays_equal != 0) return 44;
+
+    const HlCraneliftMapEntry map_items[] = {
+        { string_one, { HL_VALUE_NUMBER, 0, 0x40BFA00000000000ULL } },
+        { { HL_VALUE_NUMBER, 0, 0x4000000000000000ULL }, string_one }
+    };
+    HlCraneliftValue map_value = { HL_VALUE_BOOL, 0, 0 };
+    if (hl_cranelift_map_new(string_context, map_items, 2, &map_value) != HL_RUNTIME_OK) return 45;
+    size_t map_length = 0;
+    if (hl_cranelift_map_len(string_context, &map_value, &map_length) != HL_RUNTIME_OK || map_length != 2) return 46;
+    uint8_t map_truth = 0;
+    if (hl_cranelift_map_truthy(string_context, &map_value, &map_truth) != HL_RUNTIME_OK || map_truth != 1) return 47;
+    HlCraneliftValue map_clone = { HL_VALUE_BOOL, 0, 0 };
+    if (hl_cranelift_map_clone(string_context, &map_value, &map_clone) != HL_RUNTIME_OK) return 48;
+    HlCraneliftValue map_result = { HL_VALUE_BOOL, 0, 0 };
+    if (hl_cranelift_map_get(string_context, &map_value, &string_one, &map_result) != HL_RUNTIME_OK) return 49;
+    double map_number = 0.0;
+    memcpy(&map_number, &map_result.payload, sizeof(map_number));
+    if (map_result.tag != HL_VALUE_NUMBER || map_number != 8080.0) return 50;
+    const HlCraneliftValue updated_port = { HL_VALUE_NUMBER, 0, 0x40C3880000000000ULL };
+    if (hl_cranelift_map_set(string_context, &map_value, &string_one, &updated_port) != HL_RUNTIME_OK) return 51;
+    if (hl_cranelift_map_get(string_context, &map_clone, &string_one, &map_result) != HL_RUNTIME_OK) return 52;
+    memcpy(&map_number, &map_result.payload, sizeof(map_number));
+    if (map_number != 8080.0) return 53;
+    const HlCraneliftValue missing_key = { HL_VALUE_BOOL, 0, 1 };
+    const HlCraneliftValue before_missing = map_result;
+    if (hl_cranelift_map_get(string_context, &map_value, &missing_key, &map_result) != HL_RUNTIME_KEY_NOT_FOUND) return 54;
+    if (memcmp(&before_missing, &map_result, sizeof(map_result)) != 0) return 55;
     const uint8_t invalid_utf8[] = { 0xC3, 0x28 };
     const HlCraneliftValue before_invalid = string_two;
     if (hl_cranelift_string_new(string_context, invalid_utf8, sizeof(invalid_utf8), &string_two) != HL_RUNTIME_INVALID_UTF8) return 27;

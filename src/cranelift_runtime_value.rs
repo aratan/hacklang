@@ -11,6 +11,10 @@ pub const HL_RUNTIME_NULL_POINTER: i32 = 1;
 pub const HL_RUNTIME_UNSUPPORTED_TAG: i32 = 2;
 pub const HL_RUNTIME_MALFORMED_VALUE: i32 = 3;
 pub const HL_RUNTIME_DIVISION_BY_ZERO: i32 = 4;
+pub const HL_RUNTIME_OUT_OF_MEMORY: i32 = 5;
+pub const HL_RUNTIME_INVALID_LIMIT: i32 = 6;
+pub const HL_RUNTIME_RESOURCE_LIMIT: i32 = 7;
+pub const HL_RUNTIME_BUFFER_TOO_SMALL: i32 = 8;
 
 /// C-compatible scalar. Number payloads are IEEE-754 f64 bits; Bool is 0 or 1.
 /// Reserved flags must be zero.
@@ -172,6 +176,124 @@ pub extern "C" fn hl_cranelift_number_div(
     HL_RUNTIME_OK
 }
 
+/// Opaque per-execution context. Its layout is private to this runtime.
+#[repr(C)]
+pub struct HlCraneliftContext {
+    max_eval_steps: u64,
+    eval_steps: u64,
+    error_code: i32,
+    error_len: usize,
+    error_message: [u8; 128],
+}
+
+impl HlCraneliftContext {
+    fn set_error(&mut self, code: i32, message: &[u8]) {
+        self.error_message = [0; 128];
+        self.error_len = message.len().min(self.error_message.len() - 1);
+        self.error_message[..self.error_len].copy_from_slice(&message[..self.error_len]);
+        self.error_code = code;
+    }
+}
+
+/// Create a context with an instruction budget. The output pointer is written
+/// only on success. A zero budget is rejected.
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_context_create(
+    max_eval_steps: u64,
+    out_context: *mut *mut HlCraneliftContext,
+) -> i32 {
+    if out_context.is_null() {
+        return HL_RUNTIME_NULL_POINTER;
+    }
+    if max_eval_steps == 0 {
+        return HL_RUNTIME_INVALID_LIMIT;
+    }
+    let layout = std::alloc::Layout::new::<HlCraneliftContext>();
+    // SAFETY: layout is valid and non-zero; allocation is initialized below.
+    let raw = unsafe { std::alloc::alloc(layout) };
+    if raw.is_null() {
+        return HL_RUNTIME_OUT_OF_MEMORY;
+    }
+    let context = raw.cast::<HlCraneliftContext>();
+    // SAFETY: raw points to a suitably aligned allocation for this context.
+    unsafe {
+        context.write(HlCraneliftContext {
+            max_eval_steps,
+            eval_steps: 0,
+            error_code: HL_RUNTIME_OK,
+            error_len: 0,
+            error_message: [0; 128],
+        });
+        *out_context = context;
+    }
+    HL_RUNTIME_OK
+}
+
+/// Destroy a context created by hl_cranelift_context_create.
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_context_destroy(context: *mut HlCraneliftContext) -> i32 {
+    if context.is_null() {
+        return HL_RUNTIME_NULL_POINTER;
+    }
+    // SAFETY: caller must pass a live context returned by the create function,
+    // exactly once. The allocation layout matches the create function.
+    unsafe {
+        core::ptr::drop_in_place(context);
+        std::alloc::dealloc(context.cast::<u8>(), std::alloc::Layout::new::<HlCraneliftContext>());
+    }
+    HL_RUNTIME_OK
+}
+
+/// Consume one evaluation step or record a deterministic resource-limit error.
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_context_consume_step(
+    context: *mut HlCraneliftContext,
+) -> i32 {
+    if context.is_null() {
+        return HL_RUNTIME_NULL_POINTER;
+    }
+    // SAFETY: caller supplies a live, exclusively accessed context.
+    let context = unsafe { &mut *context };
+    if context.error_code != HL_RUNTIME_OK {
+        return context.error_code;
+    }
+    if context.eval_steps >= context.max_eval_steps {
+        context.set_error(HL_RUNTIME_RESOURCE_LIMIT, b"evaluation step budget exceeded");
+        return HL_RUNTIME_RESOURCE_LIMIT;
+    }
+    context.eval_steps += 1;
+    HL_RUNTIME_OK
+}
+
+/// Copy the last diagnostic into caller storage. On failure, output slots stay
+/// unchanged. The buffer must have room for the bytes plus a trailing NUL.
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_context_last_error(
+    context: *const HlCraneliftContext,
+    out_message: *mut u8,
+    capacity: usize,
+    out_length: *mut usize,
+    out_error_code: *mut i32,
+) -> i32 {
+    if context.is_null() || out_length.is_null() || out_error_code.is_null() {
+        return HL_RUNTIME_NULL_POINTER;
+    }
+    // SAFETY: caller supplies a live context and writable output slots.
+    let context = unsafe { &*context };
+    if out_message.is_null() || capacity < context.error_len + 1 {
+        return HL_RUNTIME_BUFFER_TOO_SMALL;
+    }
+    // SAFETY: capacity was checked and context.error_len is bounded by the
+    // fixed internal buffer; destination has capacity bytes.
+    unsafe {
+        core::ptr::copy_nonoverlapping(context.error_message.as_ptr(), out_message, context.error_len);
+        *out_message.add(context.error_len) = 0;
+        *out_length = context.error_len;
+        *out_error_code = context.error_code;
+    }
+    HL_RUNTIME_OK
+}
+
 const _: () = {
     assert!(size_of::<HlCraneliftValue>() == 16);
     assert!(align_of::<HlCraneliftValue>() == 8);
@@ -259,6 +381,55 @@ mod tests {
         let mut truth = 77;
         assert_eq!(hl_cranelift_value_truthy(&malformed, &mut truth), HL_RUNTIME_MALFORMED_VALUE);
         assert_eq!(truth, 77);
+    }
+
+    #[test]
+    fn context_enforces_step_budget_and_returns_diagnostic() {
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(2, &mut context), HL_RUNTIME_OK);
+        assert!(!context.is_null());
+        assert_eq!(hl_cranelift_context_consume_step(context), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_context_consume_step(context), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_context_consume_step(context), HL_RUNTIME_RESOURCE_LIMIT);
+
+        let mut message = [0u8; 128];
+        let mut length = 0usize;
+        let mut error_code = 0i32;
+        assert_eq!(
+            hl_cranelift_context_last_error(context, message.as_mut_ptr(), message.len(), &mut length, &mut error_code),
+            HL_RUNTIME_OK
+        );
+        assert_eq!(error_code, HL_RUNTIME_RESOURCE_LIMIT);
+        assert_eq!(&message[..length], b"evaluation step budget exceeded");
+        assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
+    }
+
+    #[test]
+    fn context_creation_failure_preserves_output_pointer() {
+        let sentinel = 1usize as *mut HlCraneliftContext;
+        let mut context = sentinel;
+        assert_eq!(hl_cranelift_context_create(0, &mut context), HL_RUNTIME_INVALID_LIMIT);
+        assert_eq!(context, sentinel);
+        assert_eq!(hl_cranelift_context_create(1, core::ptr::null_mut()), HL_RUNTIME_NULL_POINTER);
+    }
+
+    #[test]
+    fn context_error_buffer_failure_preserves_outputs() {
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(1, &mut context), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_context_consume_step(context), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_context_consume_step(context), HL_RUNTIME_RESOURCE_LIMIT);
+        let mut byte = 0x55;
+        let mut length = 77usize;
+        let mut code = 88i32;
+        assert_eq!(
+            hl_cranelift_context_last_error(context, &mut byte, 1, &mut length, &mut code),
+            HL_RUNTIME_BUFFER_TOO_SMALL
+        );
+        assert_eq!(byte, 0x55);
+        assert_eq!(length, 77);
+        assert_eq!(code, 88);
+        assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
     }
 
     #[test]

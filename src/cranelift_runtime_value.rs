@@ -975,6 +975,9 @@ mod tests {
 
         let mut clone = HlCraneliftValue::boolean(false);
         assert_eq!(hl_cranelift_array_clone(context, &array, &mut clone), HL_RUNTIME_OK);
+        let mut equal_before_mutation = 0u8;
+        assert_eq!(hl_cranelift_value_equal_context(context, &array, &clone, &mut equal_before_mutation), HL_RUNTIME_OK);
+        assert_eq!(equal_before_mutation, 1);
         let eight = HlCraneliftValue::number(8.0);
         assert_eq!(hl_cranelift_array_set(context, &array, &zero, &eight), HL_RUNTIME_OK);
         let mut cloned_first = HlCraneliftValue::boolean(false);

@@ -20,6 +20,8 @@ mod type_checker;
 mod formatter;
 mod native;
 mod cranelift_backend;
+mod cranelift_typed;
+mod cranelift_control;
 
 #[cfg(test)]
 mod frontend_fuzz;

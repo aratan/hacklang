@@ -667,9 +667,9 @@ fn context_values_equal(
         }
         HL_VALUE_ARRAY => {
             if left.flags != 0 || right.flags != 0 { return Err(HL_RUNTIME_MALFORMED_VALUE); }
-            if left.payload == right.payload { return Ok(true); }
             let left_items = array_items(context, &left)?;
             let right_items = array_items(context, &right)?;
+            if left.payload == right.payload { return Ok(true); }
             if left_items.len() != right_items.len() { return Ok(false); }
             for (left_item, right_item) in left_items.iter().copied().zip(right_items.iter().copied()) {
                 if !context_values_equal(context, left_item, right_item, depth + 1)? {

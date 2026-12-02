@@ -318,7 +318,7 @@ fn string_bytes<'a>(context: &'a HlCraneliftContext, value: &HlCraneliftValue) -
 #[unsafe(no_mangle)]
 pub extern "C" fn hl_cranelift_string_new(context: *mut HlCraneliftContext, bytes: *const u8, length: usize, out_value: *mut HlCraneliftValue) -> i32 {
     if context.is_null() || out_value.is_null() || (bytes.is_null() && length != 0) { return HL_RUNTIME_NULL_POINTER; }
-    if length > isize::MAX as usize { return HL_RUNTIME_INVALID_LIMIT; }
+    if length > (isize::MAX as usize) / size_of::<HlCraneliftValue>() { return HL_RUNTIME_INVALID_LIMIT; }
     let context = unsafe { &mut *context };
     if context.error_code != HL_RUNTIME_OK { return context.error_code; }
     let input = if length == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(bytes, length) } };
@@ -438,7 +438,8 @@ fn allocate_array(
     values: Vec<HlCraneliftValue>,
 ) -> Result<HlCraneliftValue, i32> {
     let descriptor = size_of::<Vec<HlCraneliftValue>>() as u64;
-    let items_bytes = (values.len() as u64)
+    let item_count = u64::try_from(values.len()).map_err(|_| HL_RUNTIME_INVALID_LIMIT)?;
+    let items_bytes = item_count
         .checked_mul(size_of::<HlCraneliftValue>() as u64)
         .ok_or(HL_RUNTIME_INVALID_LIMIT)?;
     let charge = descriptor.checked_add(items_bytes).ok_or(HL_RUNTIME_INVALID_LIMIT)?;
@@ -621,8 +622,10 @@ pub extern "C" fn hl_cranelift_array_set(
     if context.error_code != HL_RUNTIME_OK { return context.error_code; }
     let array_value = unsafe { *array };
     let array_index = match numeric_index(unsafe { &*index }) { Ok(index) => index, Err(status) => return status };
-    let handle = match usize::try_from(array_value.payload.checked_sub(1).unwrap_or(u64::MAX)) {
-        Ok(handle) if array_value.tag == HL_VALUE_ARRAY && array_value.flags == 0 && handle < context.arrays.len() => handle,
+    if array_value.tag != HL_VALUE_ARRAY { return HL_RUNTIME_UNSUPPORTED_TAG; }
+    if array_value.flags != 0 || array_value.payload == 0 { return HL_RUNTIME_MALFORMED_VALUE; }
+    let handle = match usize::try_from(array_value.payload - 1) {
+        Ok(handle) if handle < context.arrays.len() => handle,
         _ => return HL_RUNTIME_MALFORMED_VALUE,
     };
     if array_index >= context.arrays[handle].len() { return HL_RUNTIME_OUT_OF_BOUNDS; }

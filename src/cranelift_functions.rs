@@ -740,4 +740,29 @@ mod tests {
         assert!(emit_function_object(&program, &plan, &path).is_err());
         assert!(!path.exists(), "escaping closure must not leave a partial object");
     }
+    #[test]
+    fn lowers_if_else_and_early_returns_inside_function_bodies() {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            assert_eq!(run_function(
+                "let choose = |x| (if (x > 0) (return 11;) else (return 22;));",
+                0, 3.0
+            ), 11.0);
+            assert_eq!(run_function(
+                "let choose = |x| (if (x > 0) (return 11;) else (return 22;));",
+                0, -3.0
+            ), 22.0);
+        }
+    }
+
+    #[test]
+    fn lowers_loop_control_and_calls_in_function_conditions() {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        assert_eq!(run_function(
+            "let positive = |x| x > 0; let sum = |n| (let i = 0; let total = 0; while (i < n) (i = i + 1; if (i == 3) (continue;); if (i == 6) (break;); total = total + i;); return total;);",
+            1, 8.0
+        ), 12.0);
+    }
+
+
 }

@@ -35,6 +35,7 @@ typedef struct HlCraneliftValue {
 
 int32_t hl_cranelift_context_create(
     uint64_t max_eval_steps,
+    uint64_t max_heap_bytes,
     HlCraneliftContext **out_context
 );
 int32_t hl_cranelift_context_destroy(HlCraneliftContext *context);

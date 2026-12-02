@@ -23,7 +23,7 @@ The C backend remains the product backend. The Cranelift object emitters remain 
 - Arena allocation checks size overflow and a configurable memory budget.
 - C runtime structs and static helpers are implementation details, not a Cranelift ABI. Do not copy their layout into Rust.
 
-## Implemented scalar ABI
+## Implemented value and runtime ABI
 
 Implementation:
 - Rust implementation: `src/cranelift_runtime_value.rs`
@@ -33,13 +33,13 @@ Implementation:
 
 Contract:
 - `#[repr(C)] HlCraneliftValue`: 16 bytes, 8-byte alignment; tag offset 0, reserved flags offset 4, payload offset 8.
-- Tags: Number = 1 (IEEE-754 f64 bits), Bool = 2 (payload exactly 0 or 1). Reserved flags must be zero.
+- Tags: Number = 1 (IEEE-754 f64 bits), Bool = 2 (payload exactly 0 or 1), String = 3 (one-based context-local handle). Reserved flags must be zero.
 - Status codes distinguish success, null pointers, unsupported tags, malformed values, division by zero, allocation failure, invalid limits, exhausted step budgets and undersized diagnostic buffers.
 - Division by zero returns an explicit error and leaves the output unchanged, matching the interpreter and native C backend.
 - An opaque context can be created/destroyed, consumes a configured evaluation-step budget and owns immutable UTF-8 strings through stable context-local handles. String payload bytes plus one per-handle vector descriptor are charged against the configured byte budget (allocator capacity/fragmentation overhead is not charged); diagnostic retrieval is caller-buffer based and failure-atomic.
 - Strings preserve embedded NUL bytes, reject invalid UTF-8, compare by byte content and can be copied into caller-owned buffers. Handles remain valid until context destruction; no collection or individual string reclamation is implemented.
-- Exported helpers: truthiness, equality and Number add/subtract/multiply/divide.
-- Helpers do not allocate, collect, retain values or require roots. Output slots are written only after input validation succeeds.
+- Exported helpers cover context creation/destruction, step-budget accounting, diagnostic retrieval, string creation/truthiness/equality/copy, scalar truthiness/equality and Number add/subtract/multiply/divide.
+- Context creation and string creation allocate host memory but never trigger collection; all other current helpers are non-allocating. No helper retains borrowed input pointers or requires GC roots. Output slots are written only after validation/allocation succeeds.
 - Rust compile-time assertions and tests pin layout and scalar semantics, including NaN, signed zero, malformed values and failure atomicity.
 - C static assertions independently pin the same layout. CI builds the cdylib, links a C caller against it and executes the smoke test.
 
@@ -47,7 +47,7 @@ This ABI covers scalar Number/Bool values, context lifecycle/step diagnostics an
 
 ## Helper manifest and remaining proposals
 
-`src/cranelift_runtime.rs` is the central helper manifest. It records exact scalar and context signatures and marks them implemented in the standalone runtime. Managed aggregate and indexing helpers remain proposals with explicit allocation/collection and root effects.
+`src/cranelift_runtime.rs` is the central helper manifest. It records exact scalar, string and context signatures and marks them implemented in the standalone runtime. Managed aggregate and indexing helpers remain proposals with explicit allocation/collection and root effects.
 
 The manifest deliberately leaves undecided:
 - representations and handles for managed values;
@@ -74,7 +74,8 @@ The manifest deliberately leaves undecided:
 - [x] Link and execute a generated Cranelift object against the runtime in Linux x86_64 CI (run #1696, HEAD `df92c82033ae47783fcedd2eccdc96db6d35aeec`).
 - [x] Validate the generated-object call to the context step helper in Linux x86_64 CI (run #1724, HEAD `e47343885e93d4054837ee388b3c683d2cec114c`).
 - [x] Add an opaque context, evaluation-step budget and bounded diagnostic transport.
-- [ ] Add heap/resource limits and diagnostic propagation from generated code.
+- [x] Add a context byte budget for string payloads and per-handle descriptors.
+- [ ] Propagate runtime context and diagnostics through general generated HackLang functions.
 - [x] Add context-owned UTF-8 strings with byte-budget enforcement and C ABI tests.
 - [ ] Add arrays and maps with differential tests.
 - [ ] Add allocation/root stress tests before implementing escaping closures.

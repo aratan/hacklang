@@ -26,7 +26,7 @@ Cranelift soporta x86-64, AArch64, s390x y riscv64. La primera implementación s
 - Test de ejecución real (Linux x86-64): genera `hl_entry()` para `6 * 7`, enlaza el objeto con `ld -shared`, comprueba el símbolo con `dlsym` y ejecuta la función mediante `dlopen`; el retorno verificado es `42.0`. No invoca GCC ni Clang.
 - No se soportan aún comparaciones, bool, if/while, funciones, llamadas, impresión ni I/O. Tampoco se compila un `hir::Program` completo ni está conectado a `hl build`.
 - CI #1559: ejecución real de `hl_entry()` en Linux x86-64 pasó.
-- CI #1567 sobre el HEAD actual con `Cargo.lock`: type-check, build, tests unitarios, ejemplos `.hl`, comparación intérprete/backend nativo, release CLI y `cargo install` pasaron.
+- CI #1567 pasó para el commit anterior. CI #1569, ejecutada sobre el HEAD `11a81ef964462a4dd54be46697ca1c4fcffb97bd`, también terminó **success** en los diez pasos: type-check, build, tests unitarios, ejemplos `.hl`, comparación intérprete/backend nativo, release CLI/native executable y `cargo install`.
 
 ## Fases
 

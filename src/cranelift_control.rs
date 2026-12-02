@@ -1,8 +1,6 @@
 //! Statement-level typed lowering for the isolated Cranelift backend.
-//!
-//! This first control-flow slice supports numeric/bool values and if/else.
-//! It uses explicit block parameters for SSA merges and is not wired into
-//! `hl build`. Loops and early returns inside branches remain unsupported.
+//! Supports numeric/bool values and if/else with explicit SSA block parameters.
+//! It is deliberately not wired into hl build. Loops and branch returns are not yet supported.
 
 use std::{collections::HashMap, path::Path};
 
@@ -34,11 +32,14 @@ fn lower_expression(
             Ok(TypedValue { value: builder.ins().f64const(*value), ty: ValueType::Number }),
         ExprKind::Number(_) => Err("NaN e infinito no backend Cranelift aún no están soportados".into()),
         ExprKind::Bool(value) => {
-            let zero = builder.ins().iconst(types::I64, 0);
+            let zero64 = builder.ins().iconst(types::I64, 0);
             let condition = builder.ins().icmp_imm(
-                if *value { IntCC::Equal } else { IntCC::NotEqual }, zero, 0,
+                if *value { IntCC::Equal } else { IntCC::NotEqual }, zero64, 0,
             );
-            Ok(TypedValue { value: condition, ty: ValueType::Bool })
+            let one = builder.ins().iconst(types::I8, 1);
+            let zero8 = builder.ins().iconst(types::I8, 0);
+            let value = builder.ins().select(condition, one, zero8);
+            Ok(TypedValue { value, ty: ValueType::Bool })
         }
         ExprKind::Read(binding) => values.get(binding).copied()
             .ok_or_else(|| format!("Binding Cranelift {:?} no inicializado", binding)),
@@ -61,7 +62,11 @@ fn lower_expression(
                         BinaryOp::NotEqual => FloatCC::NotEqual,
                         _ => unreachable!(),
                     };
-                    let condition = builder.ins().fcmp(cc, left.value, right.value);\n                    let one = builder.ins().iconst(types::I8, 1);\n                    let zero = builder.ins().iconst(types::I8, 0);\n                    let value = builder.ins().select(condition, one, zero);\n                    Ok(TypedValue { value, ty: ValueType::Bool })
+                    let condition = builder.ins().fcmp(cc, left.value, right.value);
+                    let one = builder.ins().iconst(types::I8, 1);
+                    let zero = builder.ins().iconst(types::I8, 0);
+                    let value = builder.ins().select(condition, one, zero);
+                    Ok(TypedValue { value, ty: ValueType::Bool })
                 }
             }
         }
@@ -90,26 +95,32 @@ fn lower_statements(
                 }
                 values.insert(*binding, value);
             }
-            StmtKind::Block { statements, .. } => {\n                let visible: std::collections::HashSet<_> = values.keys().copied().collect();\n                lower_statements(builder, statements, values)?;\n                values.retain(|binding, _| visible.contains(binding));\n            },
+            StmtKind::Block { statements, .. } => {
+                let visible: std::collections::HashSet<_> = values.keys().copied().collect();
+                lower_statements(builder, statements, values)?;
+                values.retain(|binding, _| visible.contains(binding));
+            }
             StmtKind::If { condition, then_body, else_body, .. } => {
                 let condition = lower_expression(builder, condition, values)?;
                 if condition.ty != ValueType::Bool {
                     return Err("La condición de if debe ser bool".into());
                 }
 
-                // Preserve only bindings visible before the branch. Locals declared
-                // inside either arm remain scoped to that arm.
                 let mut visible: Vec<_> = values.keys().copied().collect();
                 visible.sort_unstable();
                 let then_block = builder.create_block();
                 let else_block = builder.create_block();
                 let merge_block = builder.create_block();
                 let merge_params: Vec<_> = visible.iter().map(|binding| {
-                    let ty = values[binding].value_type();
+                    let ty = match values[binding].ty {
+                        ValueType::Number => types::F64,
+                        ValueType::Bool => types::I8,
+                    };
                     (*binding, builder.append_block_param(merge_block, ty))
                 }).collect();
+                let condition_bit = builder.ins().icmp_imm(IntCC::NotEqual, condition.value, 0);
+                builder.ins().brif(condition_bit, then_block, &[], else_block, &[]);
 
-                builder.ins().brif(condition.value, then_block, &[], else_block, &[]);
                 builder.switch_to_block(then_block);
                 builder.seal_block(then_block);
                 let mut then_values = values.clone();
@@ -130,9 +141,7 @@ fn lower_statements(
 
                 builder.switch_to_block(merge_block);
                 builder.seal_block(merge_block);
-                for ((binding, _), parameter) in merge_params.into_iter().zip(
-                    builder.block_params(merge_block).iter().copied()
-                ) {
+                for (binding, parameter) in merge_params {
                     let ty = values[&binding].ty;
                     values.insert(binding, TypedValue { value: parameter, ty });
                 }
@@ -143,7 +152,7 @@ fn lower_statements(
     Ok(())
 }
 
-/// Emit an object exporting `hl_entry() -> f64` from HIR statements.
+/// Emit an object exporting hl_entry() -> f64 from HIR statements.
 /// Supports let/assign/block/if-else and a final numeric return.
 pub fn emit_if_else_object(statements: &[crate::hir::Statement], output: &Path) -> Result<(), String> {
     use crate::hir::StmtKind;

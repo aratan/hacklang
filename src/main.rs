@@ -22,6 +22,7 @@ mod native;
 mod cranelift_backend;
 mod cranelift_typed;
 mod cranelift_control;
+mod cranelift_functions;
 
 #[cfg(test)]
 mod frontend_fuzz;

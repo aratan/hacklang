@@ -765,4 +765,53 @@ mod tests {
     }
 
 
+    #[test]
+    fn shares_mutable_capture_cells_across_branches_and_nested_blocks() {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        assert_eq!(
+            run_function(
+                "let factory = |x| (let mutate = |flag| (if (flag > 0) (x = x + 1;) else (x = x + 2;); { x = x + 3; }; return x;); return mutate(1) + mutate(0););",
+                0,
+                10.0,
+            ),
+            30.0,
+        );
+    }
+
+    #[test]
+    fn shares_mutable_capture_cells_across_loop_iterations() {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        assert_eq!(
+            run_function(
+                "let factory = |x| (let increment = |n| (while (n > 0) (x = x + 1; n = n - 1;); return x;); return increment(3););",
+                0,
+                10.0,
+            ),
+            13.0,
+        );
+    }
+
+    #[test]
+    fn supports_one_returning_branch_and_boolean_return_in_function_body() {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            assert_eq!(
+                run_function(
+                    "let choose = |x| (if (x > 0) (return true;); return false;);",
+                    0,
+                    1.0,
+                ),
+                1.0,
+            );
+            assert_eq!(
+                run_function(
+                    "let choose = |x| (if (x > 0) (return true;); return false;);",
+                    0,
+                    -1.0,
+                ),
+                0.0,
+            );
+        }
+    }
+
 }

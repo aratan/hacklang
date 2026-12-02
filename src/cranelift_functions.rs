@@ -56,11 +56,19 @@ fn collect_function_bindings(
 }
 
 fn static_function_bindings(program: &Program) -> HashMap<BindingId, FunctionId> {
+    let mut assigned = HashSet::new();
+    collect_assigned(&program.statements, &mut assigned);
+    for function in &program.functions {
+        collect_assigned(&function.body.statements, &mut assigned);
+    }
+
     let mut functions = HashMap::new();
     collect_function_bindings(&program.statements, &mut functions);
     for function in &program.functions {
         collect_function_bindings(&function.body.statements, &mut functions);
     }
+    // A reassigned closure binding is not a statically stable direct callee.
+    functions.retain(|binding, _| !assigned.contains(binding));
     functions
 }
 

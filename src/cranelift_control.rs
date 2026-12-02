@@ -604,6 +604,83 @@ mod tests {
     }
 
     #[test]
+    fn matches_interpreter_for_boolean_bindings_carried_through_loop_and_if() {
+        use crate::ast::{
+            AssignStatement, Expression as AstExpr, IfStatement, LetStatement,
+            Program as AstProgram, Statement as AstStmt, WhileStatement,
+        };
+        use crate::evaluador::{Evaluator, Value};
+        use crate::lexer::Token;
+
+        let number = |value| AstExpr::NumberLiteral(value);
+        let ident = |name: &str| AstExpr::Identifier(name.to_string());
+        let binary = |left, operator, right| AstExpr::Infix {
+            left: Box::new(left),
+            operator,
+            right: Box::new(right),
+        };
+        let program = AstProgram { statements: vec![
+            AstStmt::Let(LetStatement { name: "flag".into(), value: AstExpr::BoolLiteral(true) }),
+            AstStmt::Let(LetStatement { name: "i".into(), value: number(0.0) }),
+            AstStmt::Let(LetStatement { name: "result".into(), value: number(0.0) }),
+            AstStmt::While(WhileStatement {
+                condition: binary(ident("i"), Token::Less, number(2.0)),
+                body: vec![
+                    AstStmt::If(IfStatement {
+                        condition: binary(ident("i"), Token::Tilde, number(0.0)),
+                        true_body: vec![AstStmt::Assign(AssignStatement {
+                            name: "flag".into(), value: AstExpr::BoolLiteral(false),
+                        })],
+                        false_body: Some(vec![AstStmt::Assign(AssignStatement {
+                            name: "flag".into(), value: AstExpr::BoolLiteral(true),
+                        })]),
+                    }),
+                    AstStmt::Assign(AssignStatement {
+                        name: "i".into(),
+                        value: binary(ident("i"), Token::Plus, number(1.0)),
+                    }),
+                ],
+            }),
+            AstStmt::If(IfStatement {
+                condition: ident("flag"),
+                true_body: vec![AstStmt::Assign(AssignStatement {
+                    name: "result".into(), value: number(1.0),
+                })],
+                false_body: Some(vec![AstStmt::Assign(AssignStatement {
+                    name: "result".into(), value: number(0.0),
+                })]),
+            }),
+        ]};
+
+        let mut interpreter = Evaluator::new();
+        interpreter.evaluate(&program).expect("interpreter evaluates AST");
+        let expected = match interpreter.get_var("result") {
+            Some(Value::Number(value)) => *value,
+            other => panic!("interpreter produced unexpected result: {other:?}"),
+        };
+
+        let mut hir = crate::hir::lower(&program).expect("lower same AST to HIR");
+        let result_binding = hir.bindings.iter()
+            .find(|binding| binding.name == "result")
+            .expect("result binding in HIR")
+            .id;
+        hir.statements.push(statement(20_000, StmtKind::Return(Expression {
+            id: ExprId(20_000),
+            kind: ExprKind::Read(result_binding),
+        })));
+
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        assert_eq!(run_native(&hir.statements), expected);
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        {
+            let path = std::env::temp_dir().join("hacklang-cranelift-bool-differential-portable.o");
+            emit_control_flow_object(&hir.statements, &path).expect("emit boolean differential object");
+            assert!(!std::fs::read(&path).expect("read object").is_empty());
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[test]
     fn rejects_non_boolean_if_and_while_conditions() {
         let bad_if = vec![statement(0, StmtKind::If {
             condition: number(0, 1.0), then_scope: ScopeId(1), then_body: vec![],

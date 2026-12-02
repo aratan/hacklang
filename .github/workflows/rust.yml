@@ -26,6 +26,26 @@ jobs:
         run: cargo build
       - name: Run unit tests
         run: cargo test
+      - name: Build standalone Cranelift runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --manifest-path runtime/cranelift/Cargo.toml --target-dir target/cranelift-runtime
+          cargo build --manifest-path runtime/cranelift/Cargo.toml --release --target-dir target/cranelift-runtime
+          runtime="target/cranelift-runtime/release/libhacklang_cranelift_runtime.so"
+          test -f "$runtime"
+          nm -D "$runtime" | grep -q ' T hl_cranelift_value_truthy'
+          nm -D "$runtime" | grep -q ' T hl_cranelift_number_add'
+          cargo test cranelift_runtime_link::tests::generated_cranelift_object_calls_standalone_runtime_and_returns_13 -- --ignored
+      - name: Verify Cranelift scalar C ABI
+        shell: bash
+        run: |
+          set -euo pipefail
+          runtime_dir="$PWD/target/cranelift-runtime/release"
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude tests/cranelift_runtime_abi_layout.c \
+            -L"$runtime_dir" -lhacklang_cranelift_runtime \
+            -Wl,-rpath,"$runtime_dir" -o "$RUNNER_TEMP/cranelift-runtime-abi-smoke"
+          "$RUNNER_TEMP/cranelift-runtime-abi-smoke"
       - name: Execute every supported .hl example
         shell: bash
         run: |

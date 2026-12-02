@@ -1,0 +1,186 @@
+//! Provisional runtime-helper manifest for the experimental Cranelift backend.
+//!
+//! Central contract inventory. Scalar helpers are implemented in
+//! cranelift_runtime_value.rs; managed-value helpers remain proposals.
+//! No helper is assumed to exist in native_runtime.c.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelperPhase {
+    ImplementedInProcess,
+    Proposed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RootEffect {
+    /// The helper neither reads nor retains managed HackLang values.
+    None,
+    /// Caller must keep every input value live for the complete call.
+    InputsMustBeRooted,
+    /// Caller must root inputs and the output slot before entering the helper.
+    InputsAndOutputMustBeRooted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HelperEffects {
+    pub allocates: bool,
+    pub may_collect: bool,
+    pub roots: RootEffect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailureMode {
+    /// Returns a non-zero status; output parameters remain unchanged.
+    StatusWithoutOutputMutation,
+    /// Returns a non-zero status; the context stores a diagnostic.
+    StatusWithContextDiagnostic,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RuntimeHelper {
+    pub symbol: &'static str,
+    /// Human-readable C ABI signature. Deliberately not a Rust type/layout.
+    pub signature: &'static str,
+    pub effects: HelperEffects,
+    pub failure: FailureMode,
+    pub phase: HelperPhase,
+}
+
+const PURE: HelperEffects = HelperEffects {
+    allocates: false,
+    may_collect: false,
+    roots: RootEffect::None,
+};
+
+const ALLOCATING: HelperEffects = HelperEffects {
+    allocates: true,
+    // Conservative until the runtime's collection points are explicit in ABI.
+    may_collect: true,
+    roots: RootEffect::InputsAndOutputMustBeRooted,
+};
+
+/// Scalar helpers are exported by the standalone Rust cdylib. Proposed managed
+/// aggregate helpers are not implemented/linkable.
+pub const HELPERS: &[RuntimeHelper] = &[
+    RuntimeHelper {
+        symbol: "hl_cranelift_value_truthy",
+        signature: "i32(const HlCraneliftValue *value, uint8_t *out_bool)",
+        effects: PURE,
+        failure: FailureMode::StatusWithoutOutputMutation,
+        phase: HelperPhase::ImplementedInProcess,
+    },
+    RuntimeHelper {
+        symbol: "hl_cranelift_value_equal",
+        signature: "i32(const HlCraneliftValue *left, const HlCraneliftValue *right, uint8_t *out_bool)",
+        effects: PURE,
+        failure: FailureMode::StatusWithoutOutputMutation,
+        phase: HelperPhase::ImplementedInProcess,
+    },
+    RuntimeHelper {
+        symbol: "hl_cranelift_number_add",
+        signature: "i32(const HlCraneliftValue *left, const HlCraneliftValue *right, HlCraneliftValue *out)",
+        effects: PURE,
+        failure: FailureMode::StatusWithoutOutputMutation,
+        phase: HelperPhase::ImplementedInProcess,
+    },
+    RuntimeHelper {
+        symbol: "hl_cranelift_number_sub",
+        signature: "i32(const HlCraneliftValue *left, const HlCraneliftValue *right, HlCraneliftValue *out)",
+        effects: PURE,
+        failure: FailureMode::StatusWithoutOutputMutation,
+        phase: HelperPhase::ImplementedInProcess,
+    },
+    RuntimeHelper {
+        symbol: "hl_cranelift_number_mul",
+        signature: "i32(const HlCraneliftValue *left, const HlCraneliftValue *right, HlCraneliftValue *out)",
+        effects: PURE,
+        failure: FailureMode::StatusWithoutOutputMutation,
+        phase: HelperPhase::ImplementedInProcess,
+    },
+    RuntimeHelper {
+        symbol: "hl_cranelift_number_div",
+        signature: "i32(const HlCraneliftValue *left, const HlCraneliftValue *right, HlCraneliftValue *out)",
+        effects: PURE,
+        failure: FailureMode::StatusWithoutOutputMutation,
+        phase: HelperPhase::ImplementedInProcess,
+    },
+    RuntimeHelper {
+        symbol: "hl_cranelift_string_new",
+        signature: "i32(void *context, const uint8_t *bytes, size_t length, void *out_value)",
+        effects: ALLOCATING,
+        failure: FailureMode::StatusWithContextDiagnostic,
+        phase: HelperPhase::Proposed,
+    },
+    RuntimeHelper {
+        symbol: "hl_cranelift_array_new",
+        signature: "i32(void *context, const void *items, size_t length, void *out_value)",
+        effects: ALLOCATING,
+        failure: FailureMode::StatusWithContextDiagnostic,
+        phase: HelperPhase::Proposed,
+    },
+    RuntimeHelper {
+        symbol: "hl_cranelift_map_new",
+        signature: "i32(void *context, const void *entries, size_t length, void *out_value)",
+        effects: ALLOCATING,
+        failure: FailureMode::StatusWithContextDiagnostic,
+        phase: HelperPhase::Proposed,
+    },
+    RuntimeHelper {
+        symbol: "hl_cranelift_index_get",
+        signature: "i32(void *context, const void *target, const void *index, void *out_value)",
+        effects: HelperEffects {
+            allocates: false,
+            may_collect: false,
+            roots: RootEffect::InputsMustBeRooted,
+        },
+        failure: FailureMode::StatusWithContextDiagnostic,
+        phase: HelperPhase::Proposed,
+    },
+];
+
+/// Managed values, pointer handles and the target's full calling convention
+/// remain unspecified. The scalar representation is defined in
+/// cranelift_runtime_value.rs and checked with compile-time layout assertions.
+pub fn helper(symbol: &str) -> Option<&'static RuntimeHelper> {
+    HELPERS.iter().find(|entry| entry.symbol == symbol)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{helper, FailureMode, HelperPhase, RootEffect, HELPERS};
+
+    #[test]
+    fn helper_symbols_are_unique_and_nonempty() {
+        for (index, entry) in HELPERS.iter().enumerate() {
+            assert!(!entry.symbol.is_empty());
+            assert!(!entry.signature.is_empty());
+            assert!(!HELPERS[..index].iter().any(|previous| previous.symbol == entry.symbol));
+            assert!(matches!(entry.phase, HelperPhase::ImplementedInProcess | HelperPhase::Proposed));
+        }
+    }
+
+    #[test]
+    fn allocating_helpers_declare_root_and_failure_contracts() {
+        for entry in HELPERS.iter().filter(|entry| entry.effects.allocates) {
+            assert!(entry.effects.may_collect);
+            assert_eq!(entry.effects.roots, RootEffect::InputsAndOutputMustBeRooted);
+            assert_eq!(entry.failure, FailureMode::StatusWithContextDiagnostic);
+            assert_eq!(entry.phase, HelperPhase::Proposed);
+        }
+    }
+
+    #[test]
+    fn scalar_helpers_are_implemented_without_gc_or_roots() {
+        for entry in HELPERS.iter().filter(|entry| entry.phase == HelperPhase::ImplementedInProcess) {
+            assert!(!entry.effects.allocates);
+            assert!(!entry.effects.may_collect);
+            assert_eq!(entry.effects.roots, RootEffect::None);
+            assert_eq!(entry.failure, FailureMode::StatusWithoutOutputMutation);
+        }
+    }
+
+    #[test]
+    fn lookup_returns_only_declared_proposals() {
+        assert!(helper("hl_cranelift_value_truthy").is_some());
+        assert!(helper("hl_not_a_runtime_helper").is_none());
+    }
+}

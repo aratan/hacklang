@@ -1,0 +1,138 @@
+//! Integration test for calls from generated Cranelift code into the
+//! standalone scalar runtime shared library.
+
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod tests {
+    use crate::cranelift_runtime_value::HlCraneliftValue;
+    use cranelift_codegen::ir::{types, AbiParam, InstBuilder};
+    use cranelift_codegen::settings::{self, Configurable};
+    use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+    use cranelift_module::{default_libcall_names, Linkage, Module};
+    use cranelift_object::{ObjectBuilder, ObjectModule};
+    use std::ffi::{c_void, CString};
+    use std::os::raw::c_char;
+    use std::path::Path;
+    use std::process::Command;
+
+    fn emit_forwarding_object(output: &Path) -> Result<(), String> {
+        let mut flag_builder = settings::builder();
+        flag_builder.set("is_pic", "true").map_err(|error| error.to_string())?;
+        let flags = settings::Flags::new(flag_builder);
+        let isa_builder = cranelift_native::builder().map_err(|error| error.to_string())?;
+        let isa = isa_builder.finish(flags).map_err(|error| error.to_string())?;
+        let object_builder = ObjectBuilder::new(
+            isa,
+            b"hacklang-cranelift-runtime-link",
+            default_libcall_names(),
+        ).map_err(|error| error.to_string())?;
+        let mut module = ObjectModule::new(object_builder);
+        let pointer = module.target_config().pointer_type();
+
+        let mut helper_signature = module.make_signature();
+        helper_signature.params.push(AbiParam::new(pointer));
+        helper_signature.params.push(AbiParam::new(pointer));
+        helper_signature.params.push(AbiParam::new(pointer));
+        helper_signature.returns.push(AbiParam::new(types::I32));
+        let helper = module.declare_function(
+            "hl_cranelift_number_add",
+            Linkage::Import,
+            &helper_signature,
+        ).map_err(|error| error.to_string())?;
+
+        let mut entry_signature = module.make_signature();
+        entry_signature.params.push(AbiParam::new(pointer));
+        entry_signature.params.push(AbiParam::new(pointer));
+        entry_signature.params.push(AbiParam::new(pointer));
+        entry_signature.returns.push(AbiParam::new(types::I32));
+        let entry = module.declare_function("hl_entry", Linkage::Export, &entry_signature)
+            .map_err(|error| error.to_string())?;
+
+        let frontend_config = module.target_config();
+        let mut context = module.make_context();
+        context.func.signature = entry_signature;
+        let mut builder_context = FunctionBuilderContext::new();
+        {
+            let mut builder = FunctionBuilder::new(&mut context.func, &mut builder_context);
+            let block = builder.create_block();
+            builder.append_block_params_for_function_params(block);
+            builder.switch_to_block(block);
+            builder.seal_block(block);
+            let arguments = builder.block_params(block).to_vec();
+            let local_helper = module.declare_func_in_func(helper, builder.func);
+            let call = builder.ins().call(local_helper, &arguments);
+            let status = builder.inst_results(call)[0];
+            builder.ins().return_(&[status]);
+            builder.finalize(frontend_config);
+        }
+
+        module.define_function(entry, &mut context).map_err(|error| error.to_string())?;
+        module.clear_context(&mut context);
+        let object = module.finish().object.write().map_err(|error| error.to_string())?;
+        std::fs::write(output, object).map_err(|error| error.to_string())
+    }
+
+    #[link(name = "dl")]
+    unsafe extern "C" {
+        fn dlopen(filename: *const c_char, flags: i32) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+        fn dlclose(handle: *mut c_void) -> i32;
+    }
+
+    #[test]
+    #[ignore = "requires the standalone Cranelift runtime; invoked explicitly by CI"]
+    fn generated_cranelift_object_calls_standalone_runtime_and_returns_13() {
+        let runtime_dir = std::env::current_dir()
+            .expect("repository working directory")
+            .join("target/cranelift-runtime/release");
+        let runtime = runtime_dir.join("libhacklang_cranelift_runtime.so");
+        assert!(runtime.is_file(), "standalone runtime was not built: {}", runtime.display());
+
+        let stem = format!("hacklang-cranelift-runtime-link-{}", std::process::id());
+        let object = std::env::temp_dir().join(format!("{stem}.o"));
+        let shared = std::env::temp_dir().join(format!("{stem}.so"));
+        let _ = std::fs::remove_file(&object);
+        let _ = std::fs::remove_file(&shared);
+        emit_forwarding_object(&object).expect("emit Cranelift object");
+
+        let link = Command::new("ld")
+            .arg("-shared")
+            .arg("-o")
+            .arg(&shared)
+            .arg(&object)
+            .arg("-L")
+            .arg(&runtime_dir)
+            .arg("-lhacklang_cranelift_runtime")
+            .arg("-rpath")
+            .arg(&runtime_dir)
+            .output()
+            .expect("invoke system linker");
+        assert!(
+            link.status.success(),
+            "ld failed: {}",
+            String::from_utf8_lossy(&link.stderr)
+        );
+
+        let library_path = CString::new(shared.to_string_lossy().as_bytes()).unwrap();
+        let symbol = CString::new("hl_entry").unwrap();
+        let handle = unsafe { dlopen(library_path.as_ptr(), 2) };
+        assert!(!handle.is_null(), "dlopen failed for generated object");
+        let address = unsafe { dlsym(handle, symbol.as_ptr()) };
+        assert!(!address.is_null(), "generated hl_entry symbol missing");
+        let entry: unsafe extern "C" fn(
+            *const HlCraneliftValue,
+            *const HlCraneliftValue,
+            *mut HlCraneliftValue,
+        ) -> i32 = unsafe { std::mem::transmute(address) };
+
+        let left = HlCraneliftValue::number(6.0);
+        let right = HlCraneliftValue::number(7.0);
+        let mut output = HlCraneliftValue::boolean(false);
+        let status = unsafe { entry(&left, &right, &mut output) };
+        assert_eq!(status, 0);
+        assert_eq!(output.as_number(), Some(13.0));
+
+        assert_eq!(unsafe { dlclose(handle) }, 0);
+        std::fs::remove_file(object).expect("remove generated object");
+        std::fs::remove_file(shared).expect("remove linked object");
+    }
+}

@@ -23,6 +23,9 @@ mod cranelift_backend;
 mod cranelift_typed;
 mod cranelift_control;
 mod cranelift_functions;
+mod cranelift_runtime;
+mod cranelift_runtime_value;
+mod cranelift_runtime_link;
 
 #[cfg(test)]
 mod frontend_fuzz;

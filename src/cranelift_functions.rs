@@ -1,10 +1,7 @@
-//! Isolated Cranelift lowering for statically resolved numeric/boolean functions.
-//!
-//! This first function milestone deliberately supports expression-bodied
-//! functions with numeric parameters, Number/Bool results, direct calls and
-//! recursion. It consumes the existing MemoryPlan activation metadata. It does
-//! not materialize closures or captured mutable cells and is not wired to
-//! `hl build`.
+//! Isolated Cranelift lowering for numeric/boolean functions and non-escaping
+//! lexical closures. Captured bindings use shared activation-local stack cells;
+//! closures cannot escape their creating activation in this first increment.
+//! This remains isolated from `hl build` and the product C backend.
 
 use std::{collections::{HashMap, HashSet}, path::Path};
 
@@ -383,11 +380,12 @@ pub fn emit_function_object(
         .map_err(|error| error.to_string())?;
     let mut module = ObjectModule::new(object_builder);
 
+    let pointer_type = module.target_config().pointer_type();
     let mut function_refs = HashMap::new();
     let mut signatures = HashMap::new();
     for function in &program.functions {
         let mut signature = module.make_signature();
-        for _ in &function_captures[&function.id] { signature.params.push(AbiParam::new(types::I64)); }
+        for _ in &function_captures[&function.id] { signature.params.push(AbiParam::new(pointer_type)); }
         for _ in &function.params { signature.params.push(AbiParam::new(types::F64)); }
         signature.returns.push(AbiParam::new(types::F64));
         let id = module.declare_function(
@@ -434,7 +432,7 @@ pub fn emit_function_object(
                 ]).ok_or_else(|| format!("Falta argumento para parámetro {}", binding.0))?;
                 if let Some(slot) = activation.cell_slots.get(binding) {
                     let stack_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
-                    let pointer = builder.ins().stack_addr(module.target_config().pointer_type(), stack_slot, 0);
+                    let pointer = builder.ins().stack_addr(pointer_type, stack_slot, 0);
                     builder.ins().store(MemFlags::new(), value, pointer, 0);
                     let _ = slot;
                     cell_ptrs.insert(*binding, pointer);

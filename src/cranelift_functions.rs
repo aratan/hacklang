@@ -13,7 +13,7 @@ use crate::{
     memory::{self, ActivationBindingSlot, MemoryPlan},
 };
 use crate::cranelift_typed::{TypedValue, ValueType, Values};
-use cranelift_codegen::ir::{condcodes::FloatCC, types, AbiParam, BlockArg, InstBuilder};
+use cranelift_codegen::ir::{condcodes::FloatCC, types, AbiParam, BlockArg, InstBuilder, MemFlags, StackSlotData, StackSlotKind};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{default_libcall_names, Linkage, Module};
@@ -36,39 +36,45 @@ fn collect_assigned(statements: &[Statement], assigned: &mut HashSet<BindingId>)
     }
 }
 
-fn static_function_bindings(program: &Program) -> HashMap<BindingId, FunctionId> {
-    let mut assigned = HashSet::new();
-    collect_assigned(&program.statements, &mut assigned);
-    let mut functions = HashMap::new();
-
-    // Resolve direct closure declarations first, then immutable aliases.
-    for statement in &program.statements {
-        if let StmtKind::Let { binding, value } = &statement.kind {
-            if !assigned.contains(binding) {
+fn collect_function_bindings(
+    statements: &[Statement],
+    functions: &mut HashMap<BindingId, FunctionId>,
+) {
+    for statement in statements {
+        match &statement.kind {
+            StmtKind::Let { binding, value } => {
                 if let ExprKind::Closure(function) = &value.kind {
                     functions.insert(*binding, *function);
                 }
             }
+            StmtKind::Block { statements, .. } => collect_function_bindings(statements, functions),
+            StmtKind::If { then_body, else_body, .. } => {
+                collect_function_bindings(then_body, functions);
+                collect_function_bindings(else_body, functions);
+            }
+            StmtKind::While { body, .. } => collect_function_bindings(body, functions),
+            _ => {}
         }
     }
-    loop {
-        let mut changed = false;
-        for statement in &program.statements {
-            if let StmtKind::Let { binding, value } = &statement.kind {
-                if assigned.contains(binding) || functions.contains_key(binding) {
-                    continue;
-                }
-                if let ExprKind::Read(source) = &value.kind {
-                    if let Some(function) = functions.get(source).copied() {
-                        functions.insert(*binding, function);
-                        changed = true;
-                    }
-                }
-            }
-        }
-        if !changed { break; }
+}
+
+fn static_function_bindings(program: &Program) -> HashMap<BindingId, FunctionId> {
+    let mut functions = HashMap::new();
+    collect_function_bindings(&program.statements, &mut functions);
+    for function in &program.functions {
+        collect_function_bindings(&function.body.statements, &mut functions);
     }
     functions
+}
+
+fn effective_captures(
+    function: &crate::hir::Function,
+    function_bindings: &HashMap<BindingId, FunctionId>,
+) -> Vec<BindingId> {
+    function.captures.iter()
+        .filter_map(|capture| (!function_bindings.contains_key(&capture.binding))
+            .then_some(capture.binding))
+        .collect()
 }
 
 fn resolve_direct_callee(
@@ -150,11 +156,16 @@ fn infer_return_types(
             for parameter in &function.params {
                 values.insert(*parameter, ValueType::Number);
             }
+            for capture in &function.captures {
+                values.insert(capture.binding, ValueType::Number);
+            }
             let inferred = match &function.body.expression {
                 Some(expression) => infer_expression_type(expression, &values, bindings, &returns)?,
                 None if function.body.statements.is_empty() && function.body.implicit_zero_return => {
                     Some(ValueType::Number)
                 }
+                None if function.body.statements.iter().any(|statement|
+                    matches!(statement.kind, StmtKind::Return(_))) => Some(ValueType::Number),
                 None => return Err(format!(
                     "FunctionId {} aún requiere lowering de cuerpo con sentencias",
                     function.id.0
@@ -185,8 +196,15 @@ fn lower_expression_with_calls(
     returns: &HashMap<FunctionId, ValueType>,
     function_refs: &HashMap<FunctionId, cranelift_codegen::ir::FuncRef>,
     arities: &HashMap<FunctionId, usize>,
+    cell_ptrs: &HashMap<BindingId, cranelift_codegen::ir::Value>,
+    function_captures: &HashMap<FunctionId, Vec<BindingId>>,
 ) -> Result<TypedValue, String> {
     match &expression.kind {
+        ExprKind::Read(binding) if cell_ptrs.contains_key(binding) => {
+            let pointer = cell_ptrs[binding];
+            let value = builder.ins().load(types::F64, MemFlags::new(), pointer, 0);
+            Ok(TypedValue { value, ty: ValueType::Number })
+        }
         ExprKind::Call { callee, args } => {
             let target = resolve_direct_callee(callee, bindings)?;
             let target_return = *returns.get(&target)
@@ -197,9 +215,16 @@ fn lower_expression_with_calls(
             if args.len() != expected_arity {
                 return Err(format!("La función esperaba {} argumentos y recibió {}", expected_arity, args.len()));
             }
-            let mut lowered_args = Vec::with_capacity(args.len());
+            let mut lowered_args = Vec::with_capacity(args.len() + function_captures.get(&target).map_or(0, Vec::len));
+            for captured in function_captures.get(&target).into_iter().flatten() {
+                let pointer = cell_ptrs.get(captured).copied().ok_or_else(|| format!(
+                    "FunctionId {} requiere la celda compartida de BindingId {}",
+                    target.0, captured.0
+                ))?;
+                lowered_args.push(pointer);
+            }
             for argument in args {
-                let value = lower_expression_with_calls(builder, argument, values, bindings, returns, function_refs, arities)?;
+                let value = lower_expression_with_calls(builder, argument, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures)?;
                 if value.ty != ValueType::Number {
                     return Err("La primera ABI de funciones Cranelift solo admite parámetros number".into());
                 }
@@ -220,8 +245,8 @@ fn lower_expression_with_calls(
             }
         }
         ExprKind::Binary { op, left, right } => {
-            let left = lower_expression_with_calls(builder, left, values, bindings, returns, function_refs, arities)?;
-            let right = lower_expression_with_calls(builder, right, values, bindings, returns, function_refs, arities)?;
+            let left = lower_expression_with_calls(builder, left, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures)?;
+            let right = lower_expression_with_calls(builder, right, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures)?;
             if left.ty != right.ty { return Err("Tipos incompatibles en operación Cranelift".into()); }
             match op {
                 BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => {
@@ -253,11 +278,14 @@ fn lower_expression_with_calls(
             }
         }
         ExprKind::Ternary { condition, when_true, when_false } => {
-            let condition = lower_expression_with_calls(builder, condition, values, bindings, returns, function_refs, arities)?;
+            let condition = lower_expression_with_calls(builder, condition, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures)?;
             if condition.ty != ValueType::Bool { return Err("La condición ternaria debe ser bool".into()); }
 
-            let known_types: HashMap<_, _> = values.iter()
+            let mut known_types: HashMap<_, _> = values.iter()
                 .map(|(binding, value)| (*binding, value.ty)).collect();
+            for binding in cell_ptrs.keys() {
+                known_types.insert(*binding, ValueType::Number);
+            }
             let yes_type = infer_expression_type(when_true, &known_types, bindings, returns)?
                 .ok_or_else(|| "No se pudo inferir el tipo de la rama verdadera".to_string())?;
             let no_type = infer_expression_type(when_false, &known_types, bindings, returns)?
@@ -282,13 +310,13 @@ fn lower_expression_with_calls(
 
             builder.switch_to_block(then_block);
             builder.seal_block(then_block);
-            let yes = lower_expression_with_calls(builder, when_true, values, bindings, returns, function_refs, arities)?;
+            let yes = lower_expression_with_calls(builder, when_true, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures)?;
             if yes.ty != yes_type { return Err("Tipo inesperado en la rama verdadera".into()); }
             builder.ins().jump(merge_block, &[BlockArg::Value(yes.value)]);
 
             builder.switch_to_block(else_block);
             builder.seal_block(else_block);
-            let no = lower_expression_with_calls(builder, when_false, values, bindings, returns, function_refs, arities)?;
+            let no = lower_expression_with_calls(builder, when_false, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures)?;
             if no.ty != no_type { return Err("Tipo inesperado en la rama falsa".into()); }
             builder.ins().jump(merge_block, &[BlockArg::Value(no.value)]);
 
@@ -314,27 +342,34 @@ pub fn emit_function_object(
     let arities: HashMap<_, _> = program.functions.iter()
         .map(|function| (function.id, function.params.len())).collect();
 
+    let function_captures: HashMap<_, _> = program.functions.iter()
+        .map(|function| (function.id, effective_captures(function, &bindings))).collect();
     for function in &program.functions {
-        if !function.captures.is_empty() {
-            for capture in &function.captures {
-                if !bindings.contains_key(&capture.binding) {
-                    return Err(format!(
-                        "FunctionId {} captura BindingId {}; las celdas compartidas se implementan en la siguiente fase",
-                        function.id.0, capture.binding.0
-                    ));
-                }
-            }
-        }
         let activation = memory.function_activations.get(&function.id)
             .ok_or_else(|| format!("MemoryPlan sin activación para FunctionId {}", function.id.0))?;
         if activation.parameter_slots.len() != function.params.len() {
             return Err(format!("Plan de parámetros incoherente en FunctionId {}", function.id.0));
         }
         for (index, parameter) in function.params.iter().enumerate() {
-            let expected = activation.frame_slots.get(parameter)
-                .copied().map(ActivationBindingSlot::Frame);
-            if activation.parameter_slots.get(index) != expected.as_ref() {
-                return Err(format!("El parámetro {} de FunctionId {} no ocupa un slot Frame", parameter.0, function.id.0));
+            let expected = if let Some(slot) = activation.frame_slots.get(parameter) {
+                ActivationBindingSlot::Frame(*slot)
+            } else if let Some(slot) = activation.cell_slots.get(parameter) {
+                ActivationBindingSlot::CaptureCell(*slot)
+            } else {
+                return Err(format!("Parámetro {} sin destino en FunctionId {}", parameter.0, function.id.0));
+            };
+            if activation.parameter_slots.get(index) != Some(&expected) {
+                return Err(format!("Destino incoherente del parámetro {} en FunctionId {}", parameter.0, function.id.0));
+            }
+        }
+        for captured in &function_captures[&function.id] {
+            let metadata = program.bindings.get(captured.0 as usize)
+                .ok_or_else(|| format!("BindingId capturado inválido {}", captured.0))?;
+            if function.parent.is_none() || metadata.function_owner != function.parent {
+                return Err(format!(
+                    "FunctionId {} captura BindingId {} fuera de su activación padre; las capturas de módulo/escaping aún no están soportadas",
+                    function.id.0, captured.0
+                ));
             }
         }
     }
@@ -352,6 +387,7 @@ pub fn emit_function_object(
     let mut signatures = HashMap::new();
     for function in &program.functions {
         let mut signature = module.make_signature();
+        for _ in &function_captures[&function.id] { signature.params.push(AbiParam::new(types::I64)); }
         for _ in &function.params { signature.params.push(AbiParam::new(types::F64)); }
         signature.returns.push(AbiParam::new(types::F64));
         let id = module.declare_function(
@@ -381,32 +417,147 @@ pub fn emit_function_object(
             let activation = &memory.function_activations[&function.id];
             let parameters = builder.block_params(entry).to_vec();
             let mut values = Values::new();
+            let mut cell_ptrs = HashMap::new();
+            let mut argument_index = 0usize;
+            for captured in &function_captures[&function.id] {
+                cell_ptrs.insert(*captured, parameters[argument_index]);
+                argument_index += 1;
+            }
             let mut planned_parameters = HashMap::new();
-            for (argument_index, destination) in activation.parameter_slots.iter().enumerate() {
-                let ActivationBindingSlot::Frame(slot) = destination else {
-                    return Err(format!(
-                        "FunctionId {} requiere una celda capturada para uno de sus parámetros",
-                        function.id.0
-                    ));
-                };
-                planned_parameters.insert(*slot, parameters[argument_index]);
+            for destination in &activation.parameter_slots {
+                planned_parameters.insert(destination, parameters[argument_index]);
+                argument_index += 1;
             }
             for binding in &function.params {
-                let slot = activation.frame_slots.get(binding)
-                    .ok_or_else(|| format!("Falta slot Frame para parámetro {}", binding.0))?;
-                let value = planned_parameters.get(slot).copied()
-                    .ok_or_else(|| format!("El plan no asigna argumento al slot Frame {}", slot))?;
-                values.insert(*binding, TypedValue { value, ty: ValueType::Number });
+                let value = *planned_parameters.get(&activation.parameter_slots[
+                    function.params.iter().position(|candidate| candidate == binding).unwrap()
+                ]).ok_or_else(|| format!("Falta argumento para parámetro {}", binding.0))?;
+                if let Some(slot) = activation.cell_slots.get(binding) {
+                    let stack_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+                    let pointer = builder.ins().stack_addr(module.target_config().pointer_type(), stack_slot, 0);
+                    builder.ins().store(MemFlags::new(), value, pointer, 0);
+                    let _ = slot;
+                    cell_ptrs.insert(*binding, pointer);
+                } else {
+                    values.insert(*binding, TypedValue { value, ty: ValueType::Number });
+                }
             }
 
             let result = match &function.body.expression {
                 Some(expression) => lower_expression_with_calls(
-                    &mut builder, expression, &values, &bindings, &returns, &local_function_refs, &arities
+                    &mut builder, expression, &values, &bindings, &returns, &local_function_refs,
+                    &arities, &cell_ptrs, &function_captures
                 )?,
-                None if function.body.implicit_zero_return => TypedValue {
-                    value: builder.ins().f64const(0.0), ty: ValueType::Number,
-                },
-                None => return Err(format!("FunctionId {} carece de expresión de retorno", function.id.0)),
+                None => {
+                    let mut reachable = true;
+                    for statement in &function.body.statements {
+                        if !reachable { break; }
+                        match &statement.kind {
+                            StmtKind::Let { binding, value } if bindings.contains_key(binding) => {}
+                            StmtKind::Let { binding, value } => {
+                                let lowered = lower_expression_with_calls(
+                                    &mut builder, value, &values, &bindings, &returns, &local_function_refs,
+                                    &arities, &cell_ptrs, &function_captures
+                                )?;
+                                if activation.cell_slots.contains_key(binding) {
+                                    if lowered.ty != ValueType::Number {
+                                        return Err(format!("La celda capturada {} debe contener number", binding.0));
+                                    }
+                                    let stack_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+                                    let pointer = builder.ins().stack_addr(module.target_config().pointer_type(), stack_slot, 0);
+                                    builder.ins().store(MemFlags::new(), lowered.value, pointer, 0);
+                                    cell_ptrs.insert(*binding, pointer);
+                                } else {
+                                    values.insert(*binding, lowered);
+                                }
+                            }
+                            StmtKind::Assign { binding, value } => {
+                                let lowered = lower_expression_with_calls(
+                                    &mut builder, value, &values, &bindings, &returns, &local_function_refs,
+                                    &arities, &cell_ptrs, &function_captures
+                                )?;
+                                if let Some(pointer) = cell_ptrs.get(binding).copied() {
+                                    if lowered.ty != ValueType::Number {
+                                        return Err("Las celdas compartidas Cranelift de esta fase requieren number".into());
+                                    }
+                                    builder.ins().store(MemFlags::new(), lowered.value, pointer, 0);
+                                } else {
+                                    let previous = values.get(binding).ok_or_else(|| format!("Binding {} no inicializado", binding.0))?;
+                                    if previous.ty != lowered.ty { return Err("Cambio de tipo en asignación Cranelift".into()); }
+                                    values.insert(*binding, lowered);
+                                }
+                            }
+                            StmtKind::Return(expression) => {
+                                let lowered = lower_expression_with_calls(
+                                    &mut builder, expression, &values, &bindings, &returns, &local_function_refs,
+                                    &arities, &cell_ptrs, &function_captures
+                                )?;
+                                let result = match lowered.ty {
+                                    ValueType::Number => lowered.value,
+                                    ValueType::Bool => {
+                                        let condition = builder.ins().icmp_imm(
+                                            cranelift_codegen::ir::condcodes::IntCC::NotEqual, lowered.value, 0);
+                                        let yes = builder.ins().f64const(1.0);
+                                        let no = builder.ins().f64const(0.0);
+                                        builder.ins().select(condition, yes, no)
+                                    }
+                                };
+                                builder.ins().return_(&[result]);
+                                reachable = false;
+                            }
+                            StmtKind::Block { statements, .. } => {
+                                for nested in statements {
+                                    match &nested.kind {
+                                        StmtKind::Let { binding, value } if bindings.contains_key(binding) => {}
+                                        StmtKind::Let { binding, value } => {
+                                            let lowered = lower_expression_with_calls(
+                                                &mut builder, value, &values, &bindings, &returns, &local_function_refs,
+                                                &arities, &cell_ptrs, &function_captures
+                                            )?;
+                                            if activation.cell_slots.contains_key(binding) {
+                                                let stack_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+                                                let pointer = builder.ins().stack_addr(module.target_config().pointer_type(), stack_slot, 0);
+                                                builder.ins().store(MemFlags::new(), lowered.value, pointer, 0);
+                                                cell_ptrs.insert(*binding, pointer);
+                                            } else { values.insert(*binding, lowered); }
+                                        }
+                                        StmtKind::Assign { binding, value } => {
+                                            let lowered = lower_expression_with_calls(
+                                                &mut builder, value, &values, &bindings, &returns, &local_function_refs,
+                                                &arities, &cell_ptrs, &function_captures
+                                            )?;
+                                            if let Some(pointer) = cell_ptrs.get(binding).copied() {
+                                                builder.ins().store(MemFlags::new(), lowered.value, pointer, 0);
+                                            } else { values.insert(*binding, lowered); }
+                                        }
+                                        StmtKind::Return(expression) => {
+                                            let lowered = lower_expression_with_calls(
+                                                &mut builder, expression, &values, &bindings, &returns, &local_function_refs,
+                                                &arities, &cell_ptrs, &function_captures
+                                            )?;
+                                            let result = if lowered.ty == ValueType::Number { lowered.value } else {
+                                                let bit = builder.ins().icmp_imm(cranelift_codegen::ir::condcodes::IntCC::NotEqual, lowered.value, 0);
+                                                let yes = builder.ins().f64const(1.0); let no = builder.ins().f64const(0.0);
+                                                builder.ins().select(bit, yes, no)
+                                            };
+                                            builder.ins().return_(&[result]);
+                                            reachable = false;
+                                        }
+                                        other => return Err(format!("Sentencia anidada no soportada en closure Cranelift: {:?}", other)),
+                                    }
+                                    if !reachable { break; }
+                                }
+                            }
+                            other => return Err(format!("Sentencia Cranelift no soportada en función con capturas: {:?}", other)),
+                        }
+                    }
+                    if reachable {
+                        TypedValue { value: builder.ins().f64const(0.0), ty: ValueType::Number }
+                    } else {
+                        // A terminal return already emitted its terminator.
+                        TypedValue { value: builder.ins().f64const(0.0), ty: ValueType::Number }
+                    }
+                }
             };
             let result = match result.ty {
                 ValueType::Number => result.value,

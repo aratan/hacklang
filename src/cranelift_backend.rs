@@ -389,4 +389,58 @@ mod tests {
         std::fs::remove_file(shared).expect("remove shared object");
     }
 
+
+    #[test]
+    fn lowers_real_ast_through_hir_into_cranelift_object() {
+        use crate::ast::{
+            AssignStatement, Expression as AstExpr, LetStatement, Program as AstProgram,
+            Statement as AstStmt,
+        };
+        use crate::lexer::Token;
+
+        let number = |value| AstExpr::NumberLiteral(value);
+        let ident = |name: &str| AstExpr::Identifier(name.to_string());
+        let binary = |left, operator, right| AstExpr::Infix {
+            left: Box::new(left),
+            operator,
+            right: Box::new(right),
+        };
+
+        let function = AstStmt::Let(LetStatement {
+            name: "calculate".into(),
+            value: AstExpr::Lambda {
+                params: vec![],
+                body: Box::new(AstExpr::Block(vec![
+                    AstStmt::Let(LetStatement { name: "a".into(), value: number(6.0) }),
+                    AstStmt::Let(LetStatement {
+                        name: "b".into(),
+                        value: binary(ident("a"), Token::Plus, number(7.0)),
+                    }),
+                    AstStmt::Assign(AssignStatement {
+                        name: "a".into(),
+                        value: binary(ident("b"), Token::Star, number(2.0)),
+                    }),
+                    AstStmt::Return(ident("a")),
+                ])),
+            },
+        });
+
+        let hir = crate::hir::lower(&AstProgram { statements: vec![function] })
+            .expect("lower real AST into HIR");
+        assert_eq!(hir.functions.len(), 1);
+        let statements = &hir.functions[0].body.statements;
+        assert_eq!(statements.len(), 4);
+
+        let path = std::env::temp_dir().join(format!(
+            "hacklang-cranelift-ast-hir-{}.o",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        emit_numeric_statements_object(statements, &path)
+            .expect("lower AST-derived HIR into Cranelift object");
+        let object = std::fs::read(&path).expect("read generated object");
+        assert!(object.starts_with(b"\x7fELF"), "expected ELF object");
+        std::fs::remove_file(path).expect("remove generated object");
+    }
+
 }

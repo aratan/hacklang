@@ -1,7 +1,7 @@
 //! Provisional runtime-helper manifest for the experimental Cranelift backend.
 //!
 //! Central contract inventory. Number/Bool, context and immutable UTF-8 string
-//! helpers are implemented in cranelift_runtime_value.rs; arrays/maps remain proposals.
+//! helpers are implemented in cranelift_runtime_value.rs; no helper is assumed to exist in native_runtime.c.
 //! No helper is assumed to exist in native_runtime.c.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

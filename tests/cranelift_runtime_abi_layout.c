@@ -45,6 +45,28 @@ int main(void) {
     if (memcmp(diagnostic, "evaluation step budget exceeded", diagnostic_length) != 0) return 17;
     if (hl_cranelift_context_destroy(context) != HL_RUNTIME_OK) return 18;
 
+    HlCraneliftContext *string_context = NULL;
+    if (hl_cranelift_context_create(100, 16, &string_context) != HL_RUNTIME_OK || string_context == NULL) return 19;
+    const uint8_t string_bytes[] = { 'A', 0, 'B' };
+    HlCraneliftValue string_one = { HL_VALUE_BOOL, 0, 0 };
+    HlCraneliftValue string_two = { HL_VALUE_NUMBER, 0, 0 };
+    if (hl_cranelift_string_new(string_context, string_bytes, sizeof(string_bytes), &string_one) != HL_RUNTIME_OK) return 20;
+    if (hl_cranelift_string_new(string_context, string_bytes, sizeof(string_bytes), &string_two) != HL_RUNTIME_OK) return 21;
+    uint8_t strings_equal = 0;
+    if (hl_cranelift_string_equal(string_context, &string_one, &string_two, &strings_equal) != HL_RUNTIME_OK) return 22;
+    if (strings_equal != 1) return 23;
+    uint8_t string_truth = 0;
+    if (hl_cranelift_string_truthy(string_context, &string_one, &string_truth) != HL_RUNTIME_OK || string_truth != 1) return 24;
+    uint8_t copied_string[3] = {0};
+    size_t copied_length = 0;
+    if (hl_cranelift_string_copy(string_context, &string_one, copied_string, sizeof(copied_string), &copied_length) != HL_RUNTIME_OK) return 25;
+    if (copied_length != sizeof(string_bytes) || memcmp(copied_string, string_bytes, sizeof(string_bytes)) != 0) return 26;
+    const uint8_t invalid_utf8[] = { 0xC3, 0x28 };
+    const HlCraneliftValue before_invalid = string_two;
+    if (hl_cranelift_string_new(string_context, invalid_utf8, sizeof(invalid_utf8), &string_two) != HL_RUNTIME_INVALID_UTF8) return 27;
+    if (memcmp(&before_invalid, &string_two, sizeof(string_two)) != 0) return 28;
+    if (hl_cranelift_context_destroy(string_context) != HL_RUNTIME_OK) return 29;
+
     if (hl_cranelift_number_add(&left, &right, &result) != HL_RUNTIME_OK) return 2;
 
     double actual = 0.0;

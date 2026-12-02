@@ -72,6 +72,20 @@ fn lower_expression(
                 }
             }
         }
+        ExprKind::Ternary { condition, when_true, when_false } => {
+            let condition = lower_expression(builder, condition, values)?;
+            if condition.ty != ValueType::Bool {
+                return Err("La condición ternaria debe ser bool".into());
+            }
+            let when_true = lower_expression(builder, when_true, values)?;
+            let when_false = lower_expression(builder, when_false, values)?;
+            if when_true.ty != when_false.ty {
+                return Err("Las ramas ternarias deben tener el mismo tipo".into());
+            }
+            let condition_bit = builder.ins().icmp_imm_u(IntCC::NotEqual, condition.value, 0);
+            let value = builder.ins().select(condition_bit, when_true.value, when_false.value);
+            Ok(TypedValue { value, ty: when_true.ty })
+        }
         _ => Err(format!("Expresión HIR no soportada por Cranelift: {:?}", expression.kind)),
     }
 }
@@ -508,6 +522,41 @@ mod tests {
             assert!(!std::fs::read(&path).expect("read object").is_empty());
             let _ = std::fs::remove_file(path);
         }
+    }
+
+    #[test]
+    fn lowers_typed_ternary_expression_and_rejects_invalid_types() {
+        let ternary = Expression {
+            id: ExprId(3),
+            kind: ExprKind::Ternary {
+                condition: Box::new(Expression { id: ExprId(0), kind: ExprKind::Bool(true) }),
+                when_true: Box::new(number(1, 17.0)),
+                when_false: Box::new(number(2, 29.0)),
+            },
+        };
+        let program = vec![statement(0, StmtKind::Return(ternary))];
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        assert_eq!(run_native(&program), 17.0);
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        {
+            let path = std::env::temp_dir().join("hacklang-cranelift-ternary-portable.o");
+            emit_control_flow_object(&program, &path).expect("emit ternary object");
+            assert!(!std::fs::read(&path).expect("read object").is_empty());
+            let _ = std::fs::remove_file(path);
+        }
+
+        let bad_condition = vec![statement(0, StmtKind::Return(Expression {
+            id: ExprId(3),
+            kind: ExprKind::Ternary {
+                condition: Box::new(number(0, 1.0)),
+                when_true: Box::new(number(1, 17.0)),
+                when_false: Box::new(number(2, 29.0)),
+            },
+        }))];
+        let path = std::env::temp_dir().join(format!("hacklang-cranelift-ternary-invalid-{}.o", std::process::id()));
+        assert!(emit_control_flow_object(&bad_condition, &path)
+            .expect_err("numeric ternary condition must fail").contains("debe ser bool"));
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

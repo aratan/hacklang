@@ -134,6 +134,13 @@ int main(void) {
     const HlCraneliftValue before_missing = map_result;
     if (hl_cranelift_map_get(string_context, &map_value, &missing_key, &map_result) != HL_RUNTIME_KEY_NOT_FOUND) return 54;
     if (memcmp(&before_missing, &map_result, sizeof(map_result)) != 0) return 55;
+
+    uint8_t maps_equal = 1;
+    if (hl_cranelift_value_equal_context(string_context, &map_value, &map_clone, &maps_equal) != HL_RUNTIME_OK || maps_equal != 0) return 56;
+    if (hl_cranelift_map_set(string_context, &map_value, &missing_key, &string_one) != HL_RUNTIME_OK) return 57;
+    if (hl_cranelift_map_len(string_context, &map_value, &map_length) != HL_RUNTIME_OK || map_length != 3) return 58;
+    if (hl_cranelift_map_get(string_context, &map_value, &missing_key, &map_result) != HL_RUNTIME_OK) return 59;
+    if (memcmp(&map_result, &string_one, sizeof(map_result)) != 0) return 60;
     const uint8_t invalid_utf8[] = { 0xC3, 0x28 };
     const HlCraneliftValue before_invalid = string_two;
     if (hl_cranelift_string_new(string_context, invalid_utf8, sizeof(invalid_utf8), &string_two) != HL_RUNTIME_INVALID_UTF8) return 27;

@@ -381,15 +381,22 @@ pub fn emit_function_object(
             let activation = &memory.function_activations[&function.id];
             let parameters = builder.block_params(entry).to_vec();
             let mut values = Values::new();
-            for (index, binding) in function.params.iter().enumerate() {
+            let mut planned_parameters = HashMap::new();
+            for (argument_index, destination) in activation.parameter_slots.iter().enumerate() {
+                let ActivationBindingSlot::Frame(slot) = destination else {
+                    return Err(format!(
+                        "FunctionId {} requiere una celda capturada para uno de sus parámetros",
+                        function.id.0
+                    ));
+                };
+                planned_parameters.insert(*slot, parameters[argument_index]);
+            }
+            for binding in &function.params {
                 let slot = activation.frame_slots.get(binding)
                     .ok_or_else(|| format!("Falta slot Frame para parámetro {}", binding.0))?;
-                if *slot as usize != index {
-                    // Frame slots may include locals; the map, not BindingId order,
-                    // is authoritative. The native argument index remains source order.
-                    let _ = slot;
-                }
-                values.insert(*binding, TypedValue { value: parameters[index], ty: ValueType::Number });
+                let value = planned_parameters.get(slot).copied()
+                    .ok_or_else(|| format!("El plan no asigna argumento al slot Frame {}", slot))?;
+                values.insert(*binding, TypedValue { value, ty: ValueType::Number });
             }
 
             let result = match &function.body.expression {

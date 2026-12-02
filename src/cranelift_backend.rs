@@ -445,7 +445,7 @@ mod tests {
             use std::os::raw::c_char;
             use std::process::Command;
 
-            assert!(object.starts_with(b"\\x7fELF"), "expected ELF object");
+            assert!(object.starts_with(b"\x7fELF"), "expected ELF object");
             let shared = path.with_extension("so");
             let _ = std::fs::remove_file(&shared);
             let link = Command::new("ld")

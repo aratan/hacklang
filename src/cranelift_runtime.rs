@@ -63,7 +63,7 @@ const CONTEXT_ALLOCATING: HelperEffects = HelperEffects {
     may_collect: false,
     roots: RootEffect::None,
 };
-const STRING_ALLOCATING: HelperEffects = HelperEffects {
+const HEAP_ALLOCATING: HelperEffects = HelperEffects {
     allocates: true,
     may_collect: false,
     roots: RootEffect::None,
@@ -145,7 +145,7 @@ pub const HELPERS: &[RuntimeHelper] = &[
     RuntimeHelper {
         symbol: "hl_cranelift_string_new",
         signature: "i32(HlCraneliftContext *context, const uint8_t *bytes, size_t length, HlCraneliftValue *out)",
-        effects: STRING_ALLOCATING,
+        effects: HEAP_ALLOCATING,
         failure: FailureMode::StatusWithoutOutputMutation,
         phase: HelperPhase::ImplementedInRuntime,
     },
@@ -180,21 +180,21 @@ pub const HELPERS: &[RuntimeHelper] = &[
     RuntimeHelper {
         symbol: "hl_cranelift_string_index",
         signature: "i32(HlCraneliftContext *context, const HlCraneliftValue *value, const HlCraneliftValue *index, HlCraneliftValue *out)",
-        effects: STRING_ALLOCATING,
+        effects: HEAP_ALLOCATING,
         failure: FailureMode::StatusWithoutOutputMutation,
         phase: HelperPhase::ImplementedInRuntime,
     },
     RuntimeHelper {
         symbol: "hl_cranelift_array_new",
         signature: "i32(HlCraneliftContext *context, const HlCraneliftValue *items, size_t length, HlCraneliftValue *out)",
-        effects: STRING_ALLOCATING,
+        effects: HEAP_ALLOCATING,
         failure: FailureMode::StatusWithoutOutputMutation,
         phase: HelperPhase::ImplementedInRuntime,
     },
     RuntimeHelper {
         symbol: "hl_cranelift_array_clone",
         signature: "i32(HlCraneliftContext *context, const HlCraneliftValue *array, HlCraneliftValue *out)",
-        effects: STRING_ALLOCATING,
+        effects: HEAP_ALLOCATING,
         failure: FailureMode::StatusWithoutOutputMutation,
         phase: HelperPhase::ImplementedInRuntime,
     },
@@ -215,14 +215,14 @@ pub const HELPERS: &[RuntimeHelper] = &[
     RuntimeHelper {
         symbol: "hl_cranelift_array_get",
         signature: "i32(HlCraneliftContext *context, const HlCraneliftValue *array, const HlCraneliftValue *index, HlCraneliftValue *out)",
-        effects: STRING_ALLOCATING,
+        effects: HEAP_ALLOCATING,
         failure: FailureMode::StatusWithoutOutputMutation,
         phase: HelperPhase::ImplementedInRuntime,
     },
     RuntimeHelper {
         symbol: "hl_cranelift_array_set",
         signature: "i32(HlCraneliftContext *context, const HlCraneliftValue *array, const HlCraneliftValue *index, const HlCraneliftValue *value)",
-        effects: STRING_ALLOCATING,
+        effects: HEAP_ALLOCATING,
         failure: FailureMode::StatusWithoutOutputMutation,
         phase: HelperPhase::ImplementedInRuntime,
     },

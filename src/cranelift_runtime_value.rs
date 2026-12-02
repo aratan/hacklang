@@ -7,6 +7,7 @@ use core::mem::{align_of, offset_of, size_of};
 pub const HL_VALUE_NUMBER: u32 = 1;
 pub const HL_VALUE_BOOL: u32 = 2;
 pub const HL_VALUE_STRING: u32 = 3;
+pub const HL_VALUE_ARRAY: u32 = 4;
 pub const HL_RUNTIME_OK: i32 = 0;
 pub const HL_RUNTIME_NULL_POINTER: i32 = 1;
 pub const HL_RUNTIME_UNSUPPORTED_TAG: i32 = 2;
@@ -188,6 +189,7 @@ pub struct HlCraneliftContext {
     max_heap_bytes: u64,
     heap_bytes: u64,
     strings: Vec<Vec<u8>>,
+    arrays: Vec<Vec<HlCraneliftValue>>,
     error_code: i32,
     error_len: usize,
     error_message: [u8; 128],
@@ -231,6 +233,7 @@ pub extern "C" fn hl_cranelift_context_create(
             max_heap_bytes,
             heap_bytes: 0,
             strings: Vec::new(),
+            arrays: Vec::new(),
             error_code: HL_RUNTIME_OK,
             error_len: 0,
             error_message: [0; 128],
@@ -420,6 +423,223 @@ pub extern "C" fn hl_cranelift_string_copy(context: *const HlCraneliftContext, v
     unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), out_bytes, bytes.len()); *out_length = bytes.len(); }
     HL_RUNTIME_OK
 }
+fn array_items<'a>(
+    context: &'a HlCraneliftContext,
+    value: &HlCraneliftValue,
+) -> Result<&'a [HlCraneliftValue], i32> {
+    if value.tag != HL_VALUE_ARRAY { return Err(HL_RUNTIME_UNSUPPORTED_TAG); }
+    if value.flags != 0 || value.payload == 0 { return Err(HL_RUNTIME_MALFORMED_VALUE); }
+    let index = usize::try_from(value.payload - 1).map_err(|_| HL_RUNTIME_MALFORMED_VALUE)?;
+    context.arrays.get(index).map(Vec::as_slice).ok_or(HL_RUNTIME_MALFORMED_VALUE)
+}
+
+fn allocate_array(
+    context: &mut HlCraneliftContext,
+    values: Vec<HlCraneliftValue>,
+) -> Result<HlCraneliftValue, i32> {
+    let descriptor = size_of::<Vec<HlCraneliftValue>>() as u64;
+    let items_bytes = (values.len() as u64)
+        .checked_mul(size_of::<HlCraneliftValue>() as u64)
+        .ok_or(HL_RUNTIME_INVALID_LIMIT)?;
+    let charge = descriptor.checked_add(items_bytes).ok_or(HL_RUNTIME_INVALID_LIMIT)?;
+    if charge > context.max_heap_bytes.saturating_sub(context.heap_bytes) {
+        context.set_error(HL_RUNTIME_RESOURCE_LIMIT, b"runtime aggregate heap budget exceeded");
+        return Err(HL_RUNTIME_RESOURCE_LIMIT);
+    }
+    context.arrays.try_reserve(1).map_err(|_| HL_RUNTIME_OUT_OF_MEMORY)?;
+    let handle = context.arrays.len().checked_add(1)
+        .and_then(|n| u64::try_from(n).ok()).ok_or(HL_RUNTIME_INVALID_LIMIT)?;
+    context.arrays.push(values);
+    context.heap_bytes += charge;
+    Ok(HlCraneliftValue { tag: HL_VALUE_ARRAY, flags: 0, payload: handle })
+}
+
+fn clone_context_value(
+    context: &mut HlCraneliftContext,
+    value: HlCraneliftValue,
+    depth: usize,
+) -> Result<HlCraneliftValue, i32> {
+    if depth > 256 { return Err(HL_RUNTIME_RESOURCE_LIMIT); }
+    match value.tag {
+        HL_VALUE_NUMBER => {
+            if value.flags != 0 { Err(HL_RUNTIME_MALFORMED_VALUE) } else { Ok(value) }
+        }
+        HL_VALUE_BOOL => {
+            if value.flags != 0 || value.payload > 1 { Err(HL_RUNTIME_MALFORMED_VALUE) } else { Ok(value) }
+        }
+        HL_VALUE_STRING => {
+            string_bytes(context, &value)?;
+            Ok(value)
+        }
+        HL_VALUE_ARRAY => {
+            let index = usize::try_from(value.payload.checked_sub(1).ok_or(HL_RUNTIME_MALFORMED_VALUE)?)
+                .map_err(|_| HL_RUNTIME_MALFORMED_VALUE)?;
+            if value.flags != 0 || index >= context.arrays.len() { return Err(HL_RUNTIME_MALFORMED_VALUE); }
+            let source = &context.arrays[index];
+            let mut snapshot = Vec::new();
+            snapshot.try_reserve_exact(source.len()).map_err(|_| HL_RUNTIME_OUT_OF_MEMORY)?;
+            snapshot.extend_from_slice(source);
+            let mut cloned = Vec::new();
+            cloned.try_reserve_exact(snapshot.len()).map_err(|_| HL_RUNTIME_OUT_OF_MEMORY)?;
+            for item in snapshot {
+                cloned.push(clone_context_value(context, item, depth + 1)?);
+            }
+            allocate_array(context, cloned)
+        }
+        _ => Err(HL_RUNTIME_UNSUPPORTED_TAG),
+    }
+}
+
+/// Construct an array with value-copy semantics. Nested arrays are deep-cloned;
+/// immutable string handles may be shared for the lifetime of the context.
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_array_new(
+    context: *mut HlCraneliftContext,
+    items: *const HlCraneliftValue,
+    length: usize,
+    out_array: *mut HlCraneliftValue,
+) -> i32 {
+    if context.is_null() || out_array.is_null() || (items.is_null() && length != 0) {
+        return HL_RUNTIME_NULL_POINTER;
+    }
+    if length > isize::MAX as usize { return HL_RUNTIME_INVALID_LIMIT; }
+    let context = unsafe { &mut *context };
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
+    let input = if length == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(items, length) } };
+    let checkpoint_arrays = context.arrays.len();
+    let checkpoint_heap = context.heap_bytes;
+    let mut values = Vec::new();
+    if values.try_reserve_exact(length).is_err() { return HL_RUNTIME_OUT_OF_MEMORY; }
+    for item in input {
+        match clone_context_value(context, *item, 0) {
+            Ok(value) => values.push(value),
+            Err(status) => {
+                context.arrays.truncate(checkpoint_arrays);
+                context.heap_bytes = checkpoint_heap;
+                return status;
+            }
+        }
+    }
+    match allocate_array(context, values) {
+        Ok(array) => { unsafe { *out_array = array; } HL_RUNTIME_OK }
+        Err(status) => {
+            context.arrays.truncate(checkpoint_arrays);
+            context.heap_bytes = checkpoint_heap;
+            status
+        }
+    }
+}
+
+/// Deep-copy an array, matching the interpreter's Vec<Value> clone semantics.
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_array_clone(
+    context: *mut HlCraneliftContext,
+    array: *const HlCraneliftValue,
+    out_array: *mut HlCraneliftValue,
+) -> i32 {
+    if context.is_null() || array.is_null() || out_array.is_null() { return HL_RUNTIME_NULL_POINTER; }
+    let context = unsafe { &mut *context };
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
+    let checkpoint_arrays = context.arrays.len();
+    let checkpoint_heap = context.heap_bytes;
+    match clone_context_value(context, unsafe { *array }, 0) {
+        Ok(clone) => { unsafe { *out_array = clone; } HL_RUNTIME_OK }
+        Err(status) => {
+            context.arrays.truncate(checkpoint_arrays);
+            context.heap_bytes = checkpoint_heap;
+            status
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_array_len(
+    context: *const HlCraneliftContext,
+    array: *const HlCraneliftValue,
+    out_length: *mut usize,
+) -> i32 {
+    if context.is_null() || array.is_null() || out_length.is_null() { return HL_RUNTIME_NULL_POINTER; }
+    let context = unsafe { &*context };
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
+    let items = match array_items(context, unsafe { &*array }) { Ok(items) => items, Err(status) => return status };
+    unsafe { *out_length = items.len(); }
+    HL_RUNTIME_OK
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_array_truthy(
+    context: *const HlCraneliftContext,
+    array: *const HlCraneliftValue,
+    out_bool: *mut u8,
+) -> i32 {
+    if context.is_null() || array.is_null() || out_bool.is_null() { return HL_RUNTIME_NULL_POINTER; }
+    let context = unsafe { &*context };
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
+    if let Err(status) = array_items(context, unsafe { &*array }) { return status; }
+    unsafe { *out_bool = 1; }
+    HL_RUNTIME_OK
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_array_get(
+    context: *mut HlCraneliftContext,
+    array: *const HlCraneliftValue,
+    index: *const HlCraneliftValue,
+    out_value: *mut HlCraneliftValue,
+) -> i32 {
+    if context.is_null() || array.is_null() || index.is_null() || out_value.is_null() {
+        return HL_RUNTIME_NULL_POINTER;
+    }
+    let context = unsafe { &mut *context };
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
+    let index = match numeric_index(unsafe { &*index }) { Ok(index) => index, Err(status) => return status };
+    let items = match array_items(context, unsafe { &*array }) { Ok(items) => items, Err(status) => return status };
+    let Some(item) = items.get(index).copied() else { return HL_RUNTIME_OUT_OF_BOUNDS; };
+    let checkpoint_arrays = context.arrays.len();
+    let checkpoint_heap = context.heap_bytes;
+    match clone_context_value(context, item, 0) {
+        Ok(value) => { unsafe { *out_value = value; } HL_RUNTIME_OK }
+        Err(status) => {
+            context.arrays.truncate(checkpoint_arrays);
+            context.heap_bytes = checkpoint_heap;
+            status
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_array_set(
+    context: *mut HlCraneliftContext,
+    array: *const HlCraneliftValue,
+    index: *const HlCraneliftValue,
+    value: *const HlCraneliftValue,
+) -> i32 {
+    if context.is_null() || array.is_null() || index.is_null() || value.is_null() {
+        return HL_RUNTIME_NULL_POINTER;
+    }
+    let context = unsafe { &mut *context };
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
+    let array_value = unsafe { *array };
+    let array_index = match numeric_index(unsafe { &*index }) { Ok(index) => index, Err(status) => return status };
+    let handle = match usize::try_from(array_value.payload.checked_sub(1).unwrap_or(u64::MAX)) {
+        Ok(handle) if array_value.tag == HL_VALUE_ARRAY && array_value.flags == 0 && handle < context.arrays.len() => handle,
+        _ => return HL_RUNTIME_MALFORMED_VALUE,
+    };
+    if array_index >= context.arrays[handle].len() { return HL_RUNTIME_OUT_OF_BOUNDS; }
+    let checkpoint_arrays = context.arrays.len();
+    let checkpoint_heap = context.heap_bytes;
+    let cloned = match clone_context_value(context, unsafe { *value }, 0) {
+        Ok(value) => value,
+        Err(status) => {
+            context.arrays.truncate(checkpoint_arrays);
+            context.heap_bytes = checkpoint_heap;
+            return status;
+        }
+    };
+    context.arrays[handle][array_index] = cloned;
+    HL_RUNTIME_OK
+}
+
 const _: () = {
     assert!(size_of::<HlCraneliftValue>() == 16);
     assert!(align_of::<HlCraneliftValue>() == 8);

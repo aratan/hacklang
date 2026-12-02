@@ -10,7 +10,8 @@ extern "C" {
 
 enum {
     HL_VALUE_NUMBER = 1,
-    HL_VALUE_BOOL = 2
+    HL_VALUE_BOOL = 2,
+    HL_VALUE_STRING = 3
 };
 
 enum {
@@ -22,7 +23,8 @@ enum {
     HL_RUNTIME_OUT_OF_MEMORY = 5,
     HL_RUNTIME_INVALID_LIMIT = 6,
     HL_RUNTIME_RESOURCE_LIMIT = 7,
-    HL_RUNTIME_BUFFER_TOO_SMALL = 8
+    HL_RUNTIME_BUFFER_TOO_SMALL = 8,
+    HL_RUNTIME_INVALID_UTF8 = 9
 };
 
 typedef struct HlCraneliftContext HlCraneliftContext;
@@ -46,6 +48,31 @@ int32_t hl_cranelift_context_last_error(
     size_t capacity,
     size_t *out_length,
     int32_t *out_error_code
+);
+
+int32_t hl_cranelift_string_new(
+    HlCraneliftContext *context,
+    const uint8_t *bytes,
+    size_t length,
+    HlCraneliftValue *out_value
+);
+int32_t hl_cranelift_string_truthy(
+    const HlCraneliftContext *context,
+    const HlCraneliftValue *value,
+    uint8_t *out_bool
+);
+int32_t hl_cranelift_string_equal(
+    const HlCraneliftContext *context,
+    const HlCraneliftValue *left,
+    const HlCraneliftValue *right,
+    uint8_t *out_bool
+);
+int32_t hl_cranelift_string_copy(
+    const HlCraneliftContext *context,
+    const HlCraneliftValue *value,
+    uint8_t *out_bytes,
+    size_t capacity,
+    size_t *out_length
 );
 
 int32_t hl_cranelift_value_truthy(

@@ -942,6 +942,93 @@ mod tests {
     }
 
     #[test]
+    fn arrays_support_heterogeneous_values_and_deep_copy_semantics() {
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(100, 4096, &mut context), HL_RUNTIME_OK);
+        let string_bytes = b"item";
+        let mut string_value = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_string_new(context, string_bytes.as_ptr(), string_bytes.len(), &mut string_value), HL_RUNTIME_OK);
+        let items = [
+            HlCraneliftValue::number(1.0),
+            HlCraneliftValue::boolean(true),
+            string_value,
+        ];
+        let mut array = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_array_new(context, items.as_ptr(), items.len(), &mut array), HL_RUNTIME_OK);
+
+        let mut length = 0usize;
+        assert_eq!(hl_cranelift_array_len(context, &array, &mut length), HL_RUNTIME_OK);
+        assert_eq!(length, 3);
+        let mut truthy = 0u8;
+        assert_eq!(hl_cranelift_array_truthy(context, &array, &mut truthy), HL_RUNTIME_OK);
+        assert_eq!(truthy, 1);
+
+        let zero = HlCraneliftValue::number(0.0);
+        let mut first = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_array_get(context, &array, &zero, &mut first), HL_RUNTIME_OK);
+        assert_eq!(first.as_number(), Some(1.0));
+        let replacement = HlCraneliftValue::number(9.0);
+        assert_eq!(hl_cranelift_array_set(context, &array, &zero, &replacement), HL_RUNTIME_OK);
+
+        let mut clone = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_array_clone(context, &array, &mut clone), HL_RUNTIME_OK);
+        let eight = HlCraneliftValue::number(8.0);
+        assert_eq!(hl_cranelift_array_set(context, &array, &zero, &eight), HL_RUNTIME_OK);
+        let mut cloned_first = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_array_get(context, &clone, &zero, &mut cloned_first), HL_RUNTIME_OK);
+        assert_eq!(cloned_first.as_number(), Some(9.0));
+
+        let mut equal = 0u8;
+        assert_eq!(hl_cranelift_value_equal_context(context, &array, &clone, &mut equal), HL_RUNTIME_OK);
+        assert_eq!(equal, 0);
+        let mut last = HlCraneliftValue::boolean(false);
+        let two = HlCraneliftValue::number(2.0);
+        assert_eq!(hl_cranelift_array_get(context, &array, &two, &mut last), HL_RUNTIME_OK);
+        assert_eq!(last, string_value);
+
+        let out_of_range = HlCraneliftValue::number(3.0);
+        let before = last;
+        assert_eq!(hl_cranelift_array_get(context, &array, &out_of_range, &mut last), HL_RUNTIME_OUT_OF_BOUNDS);
+        assert_eq!(last, before);
+        assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
+    }
+
+    #[test]
+    fn nested_arrays_are_deep_cloned_on_construction_and_get() {
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(100, 4096, &mut context), HL_RUNTIME_OK);
+        let one = HlCraneliftValue::number(1.0);
+        let mut inner = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_array_new(context, &one, 1, &mut inner), HL_RUNTIME_OK);
+        let mut outer = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_array_new(context, &inner, 1, &mut outer), HL_RUNTIME_OK);
+
+        let zero = HlCraneliftValue::number(0.0);
+        let mut nested_copy = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_array_get(context, &outer, &zero, &mut nested_copy), HL_RUNTIME_OK);
+        let ninety_nine = HlCraneliftValue::number(99.0);
+        assert_eq!(hl_cranelift_array_set(context, &nested_copy, &zero, &ninety_nine), HL_RUNTIME_OK);
+
+        let mut original_inner = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_array_get(context, &inner, &zero, &mut original_inner), HL_RUNTIME_OK);
+        assert_eq!(original_inner.as_number(), Some(1.0));
+        assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
+    }
+
+    #[test]
+    fn array_heap_budget_failure_preserves_output() {
+        let budget = size_of::<Vec<HlCraneliftValue>>() as u64 + size_of::<HlCraneliftValue>() as u64;
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(10, budget, &mut context), HL_RUNTIME_OK);
+        let items = [HlCraneliftValue::number(1.0), HlCraneliftValue::number(2.0)];
+        let mut output = HlCraneliftValue::boolean(true);
+        let before = output;
+        assert_eq!(hl_cranelift_array_new(context, items.as_ptr(), items.len(), &mut output), HL_RUNTIME_RESOURCE_LIMIT);
+        assert_eq!(output, before);
+        assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
+    }
+
+    #[test]
     fn null_pointers_are_reported_without_mutation() {
         let mut output = 55;
         assert_eq!(hl_cranelift_value_truthy(core::ptr::null(), &mut output), HL_RUNTIME_NULL_POINTER);

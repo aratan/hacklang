@@ -6,7 +6,7 @@ use std::path::Path;
 use crate::cranelift_typed::{lower_expression, TypedValue, ValueType, Values};
 
 use cranelift_codegen::ir::{
-    condcodes::{FloatCC, IntCC}, types, AbiParam, Block, BlockArg, InstBuilder,
+    condcodes::IntCC, types, AbiParam, Block, BlockArg, InstBuilder,
 };
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};

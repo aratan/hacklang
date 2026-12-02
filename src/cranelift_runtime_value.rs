@@ -1418,6 +1418,22 @@ mod tests {
     }
 
     #[test]
+    fn map_insert_respects_heap_budget_without_partial_mutation() {
+        let budget = size_of::<Vec<(HlCraneliftValue, HlCraneliftValue)>>() as u64;
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(10, budget, &mut context), HL_RUNTIME_OK);
+        let mut map = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_map_new(context, core::ptr::null(), 0, &mut map), HL_RUNTIME_OK);
+        let key = HlCraneliftValue::number(1.0);
+        let value = HlCraneliftValue::number(2.0);
+        assert_eq!(hl_cranelift_map_set(context, &map, &key, &value), HL_RUNTIME_RESOURCE_LIMIT);
+        let mut length = 99usize;
+        assert_eq!(hl_cranelift_map_len(context, &map, &mut length), HL_RUNTIME_RESOURCE_LIMIT);
+        assert_eq!(length, 99);
+        assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
+    }
+
+    #[test]
     fn null_pointers_are_reported_without_mutation() {
         let mut output = 55;
         assert_eq!(hl_cranelift_value_truthy(core::ptr::null(), &mut output), HL_RUNTIME_NULL_POINTER);

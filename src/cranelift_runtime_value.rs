@@ -17,6 +17,8 @@ pub const HL_RUNTIME_INVALID_LIMIT: i32 = 6;
 pub const HL_RUNTIME_RESOURCE_LIMIT: i32 = 7;
 pub const HL_RUNTIME_BUFFER_TOO_SMALL: i32 = 8;
 pub const HL_RUNTIME_INVALID_UTF8: i32 = 9;
+pub const HL_RUNTIME_INVALID_INDEX: i32 = 10;
+pub const HL_RUNTIME_OUT_OF_BOUNDS: i32 = 11;
 
 /// C-compatible scalar. Number payloads are IEEE-754 f64 bits; Bool is 0 or 1.
 /// Reserved flags must be zero.
@@ -360,6 +362,54 @@ pub extern "C" fn hl_cranelift_string_equal(context: *const HlCraneliftContext, 
     HL_RUNTIME_OK
 }
 
+fn numeric_index(value: &HlCraneliftValue) -> Result<usize, i32> {
+    if value.tag != HL_VALUE_NUMBER { return Err(HL_RUNTIME_UNSUPPORTED_TAG); }
+    if value.flags != 0 { return Err(HL_RUNTIME_MALFORMED_VALUE); }
+    let number = f64::from_bits(value.payload);
+    if !number.is_finite() || number < 0.0 || number.fract() != 0.0 || number >= usize::MAX as f64 {
+        return Err(HL_RUNTIME_INVALID_INDEX);
+    }
+    Ok(number as usize)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_string_len(
+    context: *const HlCraneliftContext,
+    value: *const HlCraneliftValue,
+    out_length: *mut usize,
+) -> i32 {
+    if context.is_null() || value.is_null() || out_length.is_null() { return HL_RUNTIME_NULL_POINTER; }
+    let context = unsafe { &*context };
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
+    let bytes = match string_bytes(context, unsafe { &*value }) { Ok(bytes) => bytes, Err(status) => return status };
+    let string = core::str::from_utf8(bytes).expect("context strings are validated on creation");
+    unsafe { *out_length = string.chars().count(); }
+    HL_RUNTIME_OK
+}
+
+/// Index a string by Unicode scalar value, matching the interpreter's chars().nth().
+/// The selected character is copied into a new context-owned string handle.
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_string_index(
+    context: *mut HlCraneliftContext,
+    value: *const HlCraneliftValue,
+    index: *const HlCraneliftValue,
+    out_value: *mut HlCraneliftValue,
+) -> i32 {
+    if context.is_null() || value.is_null() || index.is_null() || out_value.is_null() {
+        return HL_RUNTIME_NULL_POINTER;
+    }
+    let context_ref = unsafe { &*context };
+    if context_ref.error_code != HL_RUNTIME_OK { return context_ref.error_code; }
+    let index = match numeric_index(unsafe { &*index }) { Ok(index) => index, Err(status) => return status };
+    let bytes = match string_bytes(context_ref, unsafe { &*value }) { Ok(bytes) => bytes, Err(status) => return status };
+    let string = core::str::from_utf8(bytes).expect("context strings are validated on creation");
+    let Some(character) = string.chars().nth(index) else { return HL_RUNTIME_OUT_OF_BOUNDS; };
+    let mut encoded = [0u8; 4];
+    let encoded = character.encode_utf8(&mut encoded);
+    hl_cranelift_string_new(context, encoded.as_ptr(), encoded.len(), out_value)
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn hl_cranelift_string_copy(context: *const HlCraneliftContext, value: *const HlCraneliftValue, out_bytes: *mut u8, capacity: usize, out_length: *mut usize) -> i32 {
     if context.is_null() || value.is_null() || out_length.is_null() { return HL_RUNTIME_NULL_POINTER; }
@@ -557,6 +607,39 @@ mod tests {
         let extra = [b'x'];
         assert_eq!(hl_cranelift_string_new(context, extra.as_ptr(), extra.len(), &mut output), HL_RUNTIME_RESOURCE_LIMIT);
         assert_eq!(output, before);
+        assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
+    }
+
+    #[test]
+    fn string_length_and_index_use_unicode_scalar_values() {
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(100, 256, &mut context), HL_RUNTIME_OK);
+        let source = "ñA";
+        let mut value = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_string_new(context, source.as_ptr(), source.len(), &mut value), HL_RUNTIME_OK);
+        let mut length = 0usize;
+        assert_eq!(hl_cranelift_string_len(context, &value, &mut length), HL_RUNTIME_OK);
+        assert_eq!(length, 2);
+
+        let zero = HlCraneliftValue::number(0.0);
+        let one = HlCraneliftValue::number(1.0);
+        let mut first = HlCraneliftValue::boolean(false);
+        let mut second = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_string_index(context, &value, &zero, &mut first), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_string_index(context, &value, &one, &mut second), HL_RUNTIME_OK);
+        let mut first_bytes = [0u8; 4];
+        let mut first_length = 0usize;
+        assert_eq!(hl_cranelift_string_copy(context, &first, first_bytes.as_mut_ptr(), first_bytes.len(), &mut first_length), HL_RUNTIME_OK);
+        assert_eq!(&first_bytes[..first_length], "ñ".as_bytes());
+        let mut second_bytes = [0u8; 4];
+        let mut second_length = 0usize;
+        assert_eq!(hl_cranelift_string_copy(context, &second, second_bytes.as_mut_ptr(), second_bytes.len(), &mut second_length), HL_RUNTIME_OK);
+        assert_eq!(&second_bytes[..second_length], b"A");
+
+        let out_of_range = HlCraneliftValue::number(2.0);
+        let before = first;
+        assert_eq!(hl_cranelift_string_index(context, &value, &out_of_range, &mut first), HL_RUNTIME_OUT_OF_BOUNDS);
+        assert_eq!(first, before);
         assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
     }
 

@@ -31,7 +31,7 @@ int main(void) {
     if (!check_truthy_signature || !check_add_signature) return 1;
 
     HlCraneliftContext *context = NULL;
-    if (hl_cranelift_context_create(2, &context) != HL_RUNTIME_OK || context == NULL) return 10;
+    if (hl_cranelift_context_create(2, 1024, &context) != HL_RUNTIME_OK || context == NULL) return 10;
     if (hl_cranelift_context_consume_step(context) != HL_RUNTIME_OK) return 11;
     if (hl_cranelift_context_consume_step(context) != HL_RUNTIME_OK) return 12;
     if (hl_cranelift_context_consume_step(context) != HL_RUNTIME_RESOURCE_LIMIT) return 13;

@@ -207,13 +207,23 @@ mod tests {
     }
 
     #[test]
-    fn scalar_helpers_are_implemented_without_gc_or_roots() {
-        for entry in HELPERS.iter().filter(|entry| entry.phase == HelperPhase::ImplementedInProcess) {
+    fn pure_helpers_are_implemented_without_gc_or_roots() {
+        for entry in HELPERS.iter().filter(|entry| entry.phase == HelperPhase::ImplementedInProcess && !entry.effects.allocates) {
             assert!(!entry.effects.allocates);
             assert!(!entry.effects.may_collect);
             assert_eq!(entry.effects.roots, RootEffect::None);
             assert_eq!(entry.failure, FailureMode::StatusWithoutOutputMutation);
         }
+    }
+
+    #[test]
+    fn context_creation_is_non_collecting_and_has_no_managed_roots() {
+        let entry = helper("hl_cranelift_context_create").unwrap();
+        assert!(entry.effects.allocates);
+        assert!(!entry.effects.may_collect);
+        assert_eq!(entry.effects.roots, RootEffect::None);
+        assert_eq!(entry.failure, FailureMode::StatusWithoutOutputMutation);
+        assert_eq!(entry.phase, HelperPhase::ImplementedInProcess);
     }
 
     #[test]

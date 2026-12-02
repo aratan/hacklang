@@ -63,13 +63,18 @@ const CONTEXT_ALLOCATING: HelperEffects = HelperEffects {
     may_collect: false,
     roots: RootEffect::None,
 };
+const STRING_ALLOCATING: HelperEffects = HelperEffects {
+    allocates: true,
+    may_collect: false,
+    roots: RootEffect::None,
+};
 
 /// Scalar helpers are exported by the standalone Rust cdylib. Proposed managed
 /// aggregate helpers are not implemented/linkable.
 pub const HELPERS: &[RuntimeHelper] = &[
     RuntimeHelper {
         symbol: "hl_cranelift_context_create",
-        signature: "i32(u64 max_eval_steps, HlCraneliftContext **out_context)",
+        signature: "i32(u64 max_eval_steps, u64 max_heap_bytes, HlCraneliftContext **out_context)",
         effects: CONTEXT_ALLOCATING,
         failure: FailureMode::StatusWithoutOutputMutation,
         phase: HelperPhase::ImplementedInRuntime,
@@ -139,10 +144,31 @@ pub const HELPERS: &[RuntimeHelper] = &[
     },
     RuntimeHelper {
         symbol: "hl_cranelift_string_new",
-        signature: "i32(void *context, const uint8_t *bytes, size_t length, void *out_value)",
-        effects: ALLOCATING,
-        failure: FailureMode::StatusWithContextDiagnostic,
-        phase: HelperPhase::Proposed,
+        signature: "i32(HlCraneliftContext *context, const uint8_t *bytes, size_t length, HlCraneliftValue *out)",
+        effects: STRING_ALLOCATING,
+        failure: FailureMode::StatusWithoutOutputMutation,
+        phase: HelperPhase::ImplementedInRuntime,
+    },
+    RuntimeHelper {
+        symbol: "hl_cranelift_string_truthy",
+        signature: "i32(const HlCraneliftContext *context, const HlCraneliftValue *value, uint8_t *out_bool)",
+        effects: PURE,
+        failure: FailureMode::StatusWithoutOutputMutation,
+        phase: HelperPhase::ImplementedInRuntime,
+    },
+    RuntimeHelper {
+        symbol: "hl_cranelift_string_equal",
+        signature: "i32(const HlCraneliftContext *context, const HlCraneliftValue *left, const HlCraneliftValue *right, uint8_t *out_bool)",
+        effects: PURE,
+        failure: FailureMode::StatusWithoutOutputMutation,
+        phase: HelperPhase::ImplementedInRuntime,
+    },
+    RuntimeHelper {
+        symbol: "hl_cranelift_string_copy",
+        signature: "i32(const HlCraneliftContext *context, const HlCraneliftValue *value, uint8_t *out_bytes, size_t capacity, size_t *out_length)",
+        effects: PURE,
+        failure: FailureMode::StatusWithoutOutputMutation,
+        phase: HelperPhase::ImplementedInRuntime,
     },
     RuntimeHelper {
         symbol: "hl_cranelift_array_new",

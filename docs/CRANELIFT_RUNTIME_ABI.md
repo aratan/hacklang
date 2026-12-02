@@ -1,6 +1,6 @@
 # Cranelift runtime ABI
 
-Status: **scalar Number/Bool ABI implemented and packaged as a standalone Rust shared library; a generated Cranelift object is linked to it and executed in Linux x86_64 CI.**
+Status: **Number/Bool scalar ABI and an opaque execution context with step-budget diagnostics are implemented in a standalone Rust shared library; a generated Cranelift object is linked and executed in Linux x86_64 CI.**
 
 The C backend remains the product backend. The Cranelift object emitters remain isolated from `hl run` and `hl build`.
 
@@ -34,14 +34,15 @@ Implementation:
 Contract:
 - `#[repr(C)] HlCraneliftValue`: 16 bytes, 8-byte alignment; tag offset 0, reserved flags offset 4, payload offset 8.
 - Tags: Number = 1 (IEEE-754 f64 bits), Bool = 2 (payload exactly 0 or 1). Reserved flags must be zero.
-- Status codes distinguish success, null pointers, unsupported tags, malformed values and division by zero.
+- Status codes distinguish success, null pointers, unsupported tags, malformed values, division by zero, allocation failure, invalid limits, exhausted step budgets and undersized diagnostic buffers.
 - Division by zero returns an explicit error and leaves the output unchanged, matching the interpreter and native C backend.
+- An opaque context can be created/destroyed, consumes a configured evaluation-step budget and stores a bounded diagnostic without allocating after creation. Diagnostic retrieval is caller-buffer based and failure-atomic.
 - Exported helpers: truthiness, equality and Number add/subtract/multiply/divide.
 - Helpers do not allocate, collect, retain values or require roots. Output slots are written only after input validation succeeds.
 - Rust compile-time assertions and tests pin layout and scalar semantics, including NaN, signed zero, malformed values and failure atomicity.
 - C static assertions independently pin the same layout. CI builds the cdylib, links a C caller against it and executes the smoke test.
 
-This ABI covers only scalar Number/Bool values. It does not define managed-value layouts, string/array/map handles, context lifetime, roots or closure representation. Generated Cranelift code does not call the helpers yet.
+This ABI covers scalar Number/Bool values and context lifecycle/step diagnostics. It does not define managed-value layouts, string/array/map handles, heap roots or closure representation. The generated Cranelift object currently calls only the Number add helper; context helpers are exercised from Rust and C tests.
 
 ## Helper manifest and remaining proposals
 
@@ -49,7 +50,7 @@ This ABI covers only scalar Number/Bool values. It does not define managed-value
 
 The manifest deliberately leaves undecided:
 - representations and handles for managed values;
-- runtime context and heap lifetime;
+- managed heap lifetime and collection;
 - target-specific ABI support beyond the currently asserted 64-bit layout;
 - calling conventions for generated helper calls;
 - diagnostic storage and propagation for allocating helpers.
@@ -70,7 +71,8 @@ The manifest deliberately leaves undecided:
 - [x] Package helpers as a standalone Rust shared library.
 - [x] Link and execute a C ABI smoke test against the shared library in CI.
 - [x] Link and execute a generated Cranelift object against the runtime in Linux x86_64 CI (run #1696, HEAD `df92c82033ae47783fcedd2eccdc96db6d35aeec`).
-- [ ] Add a runtime context, resource limits and diagnostic transport.
+- [x] Add an opaque context, evaluation-step budget and bounded diagnostic transport.
+- [ ] Add heap/resource limits and diagnostic propagation from generated code.
 - [ ] Add managed strings, arrays and maps with differential tests.
 - [ ] Add allocation/root stress tests before implementing escaping closures.
 - [ ] Add closures and full-program lowering after runtime semantics are stable.

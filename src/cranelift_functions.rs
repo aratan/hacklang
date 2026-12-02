@@ -184,6 +184,7 @@ fn lower_expression_with_calls(
     bindings: &HashMap<BindingId, FunctionId>,
     returns: &HashMap<FunctionId, ValueType>,
     function_refs: &HashMap<FunctionId, cranelift_codegen::ir::FuncRef>,
+    arities: &HashMap<FunctionId, usize>,
 ) -> Result<TypedValue, String> {
     match &expression.kind {
         ExprKind::Call { callee, args } => {
@@ -192,9 +193,13 @@ fn lower_expression_with_calls(
                 .ok_or_else(|| format!("Retorno desconocido para FunctionId {}", target.0))?;
             let reference = *function_refs.get(&target)
                 .ok_or_else(|| format!("Función Cranelift no declarada: {}", target.0))?;
+            let expected_arity = arities.get(&target).copied().unwrap_or(0);
+            if args.len() != expected_arity {
+                return Err(format!("La función esperaba {} argumentos y recibió {}", expected_arity, args.len()));
+            }
             let mut lowered_args = Vec::with_capacity(args.len());
             for argument in args {
-                let value = lower_expression_with_calls(builder, argument, values, bindings, returns, function_refs)?;
+                let value = lower_expression_with_calls(builder, argument, values, bindings, returns, function_refs, arities)?;
                 if value.ty != ValueType::Number {
                     return Err("La primera ABI de funciones Cranelift solo admite parámetros number".into());
                 }
@@ -215,8 +220,8 @@ fn lower_expression_with_calls(
             }
         }
         ExprKind::Binary { op, left, right } => {
-            let left = lower_expression_with_calls(builder, left, values, bindings, returns, function_refs)?;
-            let right = lower_expression_with_calls(builder, right, values, bindings, returns, function_refs)?;
+            let left = lower_expression_with_calls(builder, left, values, bindings, returns, function_refs, arities)?;
+            let right = lower_expression_with_calls(builder, right, values, bindings, returns, function_refs, arities)?;
             if left.ty != right.ty { return Err("Tipos incompatibles en operación Cranelift".into()); }
             match op {
                 BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => {
@@ -248,12 +253,12 @@ fn lower_expression_with_calls(
             }
         }
         ExprKind::Ternary { condition, when_true, when_false } => {
-            let condition = lower_expression_with_calls(builder, condition, values, bindings, returns, function_refs)?;
+            let condition = lower_expression_with_calls(builder, condition, values, bindings, returns, function_refs, arities)?;
             if condition.ty != ValueType::Bool { return Err("La condición ternaria debe ser bool".into()); }
-            let yes = lower_expression_with_calls(builder, when_true, values, bindings, returns, function_refs)?;
-            let no = lower_expression_with_calls(builder, when_false, values, bindings, returns, function_refs)?;
+            let yes = lower_expression_with_calls(builder, when_true, values, bindings, returns, function_refs, arities)?;
+            let no = lower_expression_with_calls(builder, when_false, values, bindings, returns, function_refs, arities)?;
             if yes.ty != no.ty { return Err("Las ramas ternarias deben tener el mismo tipo".into()); }
-            let predicate = builder.ins().icmp_imm(cranelift_codegen::ir::condcodes::IntCC::NotEqual, condition.value, 0);
+            let predicate = builder.ins().icmp_imm_u(cranelift_codegen::ir::condcodes::IntCC::NotEqual, condition.value, 0);
             let value = builder.ins().select(predicate, yes.value, no.value);
             Ok(TypedValue { value, ty: yes.ty })
         }
@@ -272,6 +277,8 @@ pub fn emit_function_object(
     memory::validate_function_activation_plan(program, memory)?;
     let bindings = static_function_bindings(program);
     let returns = infer_return_types(program, &bindings)?;
+    let arities: HashMap<_, _> = program.functions.iter()
+        .map(|function| (function.id, function.params.len())).collect();
 
     for function in &program.functions {
         if !function.captures.is_empty() {
@@ -353,7 +360,7 @@ pub fn emit_function_object(
 
             let result = match &function.body.expression {
                 Some(expression) => lower_expression_with_calls(
-                    &mut builder, expression, &values, &bindings, &returns, &local_function_refs
+                    &mut builder, expression, &values, &bindings, &returns, &local_function_refs, &arities
                 )?,
                 None if function.body.implicit_zero_return => TypedValue {
                     value: builder.ins().f64const(0.0), ty: ValueType::Number,

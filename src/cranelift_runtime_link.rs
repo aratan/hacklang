@@ -172,7 +172,7 @@ mod tests {
         let consume_step: unsafe extern "C" fn(*mut HlCraneliftContext) -> i32 =
             unsafe { std::mem::transmute(step_address) };
         let mut runtime_context = core::ptr::null_mut();
-        assert_eq!(hl_cranelift_context_create(2, &mut runtime_context), 0);
+        assert_eq!(hl_cranelift_context_create(2, 1024, &mut runtime_context), 0);
         assert_eq!(unsafe { consume_step(runtime_context) }, 0);
         assert_eq!(unsafe { consume_step(runtime_context) }, 0);
         assert_eq!(unsafe { consume_step(runtime_context) }, HL_RUNTIME_RESOURCE_LIMIT);

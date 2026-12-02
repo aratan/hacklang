@@ -46,7 +46,7 @@ int main(void) {
     if (hl_cranelift_context_destroy(context) != HL_RUNTIME_OK) return 18;
 
     HlCraneliftContext *string_context = NULL;
-    if (hl_cranelift_context_create(100, 256, &string_context) != HL_RUNTIME_OK || string_context == NULL) return 19;
+    if (hl_cranelift_context_create(100, 1024, &string_context) != HL_RUNTIME_OK || string_context == NULL) return 19;
     const uint8_t string_bytes[] = { 'A', 0, 'B' };
     HlCraneliftValue string_one = { HL_VALUE_BOOL, 0, 0 };
     HlCraneliftValue string_two = { HL_VALUE_NUMBER, 0, 0 };
@@ -79,6 +79,30 @@ int main(void) {
     const HlCraneliftValue before_index = first_character;
     if (hl_cranelift_string_index(string_context, &unicode_value, &invalid_index, &first_character) != HL_RUNTIME_OUT_OF_BOUNDS) return 35;
     if (memcmp(&before_index, &first_character, sizeof(first_character)) != 0) return 36;
+
+    const HlCraneliftValue array_items[] = {
+        { HL_VALUE_NUMBER, 0, 0x4014000000000000ULL },
+        { HL_VALUE_BOOL, 0, 1 },
+        string_one
+    };
+    HlCraneliftValue array_value = { HL_VALUE_BOOL, 0, 0 };
+    if (hl_cranelift_array_new(string_context, array_items, 3, &array_value) != HL_RUNTIME_OK) return 37;
+    size_t array_length = 0;
+    if (hl_cranelift_array_len(string_context, &array_value, &array_length) != HL_RUNTIME_OK || array_length != 3) return 38;
+    uint8_t array_truth = 0;
+    if (hl_cranelift_array_truthy(string_context, &array_value, &array_truth) != HL_RUNTIME_OK || array_truth != 1) return 39;
+    HlCraneliftValue array_clone = { HL_VALUE_BOOL, 0, 0 };
+    if (hl_cranelift_array_clone(string_context, &array_value, &array_clone) != HL_RUNTIME_OK) return 40;
+    const HlCraneliftValue zero_index = { HL_VALUE_NUMBER, 0, 0 };
+    const HlCraneliftValue replacement_number = { HL_VALUE_NUMBER, 0, 0x4024000000000000ULL };
+    if (hl_cranelift_array_set(string_context, &array_value, &zero_index, &replacement_number) != HL_RUNTIME_OK) return 41;
+    HlCraneliftValue clone_first = { HL_VALUE_BOOL, 0, 0 };
+    if (hl_cranelift_array_get(string_context, &array_clone, &zero_index, &clone_first) != HL_RUNTIME_OK) return 42;
+    double clone_first_number = 0.0;
+    memcpy(&clone_first_number, &clone_first.payload, sizeof(clone_first_number));
+    if (clone_first.tag != HL_VALUE_NUMBER || clone_first_number != 5.0) return 43;
+    uint8_t arrays_equal = 1;
+    if (hl_cranelift_value_equal_context(string_context, &array_value, &array_clone, &arrays_equal) != HL_RUNTIME_OK || arrays_equal != 0) return 44;
     const uint8_t invalid_utf8[] = { 0xC3, 0x28 };
     const HlCraneliftValue before_invalid = string_two;
     if (hl_cranelift_string_new(string_context, invalid_utf8, sizeof(invalid_utf8), &string_two) != HL_RUNTIME_INVALID_UTF8) return 27;

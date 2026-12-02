@@ -122,6 +122,7 @@ fn lower_statements(
                 visible.sort_unstable();
                 let then_block = builder.create_block();
                 let else_block = builder.create_block();
+                let condition_bit = builder.ins().icmp_imm_u(IntCC::NotEqual, condition.value, 0);
                 builder.ins().brif(condition_bit, then_block, &[], else_block, &[]);
 
                 builder.switch_to_block(then_block);

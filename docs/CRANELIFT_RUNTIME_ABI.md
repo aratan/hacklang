@@ -36,7 +36,7 @@ Contract:
 - Tags: Number = 1 (IEEE-754 f64 bits), Bool = 2 (payload exactly 0 or 1). Reserved flags must be zero.
 - Status codes distinguish success, null pointers, unsupported tags, malformed values, division by zero, allocation failure, invalid limits, exhausted step budgets and undersized diagnostic buffers.
 - Division by zero returns an explicit error and leaves the output unchanged, matching the interpreter and native C backend.
-- An opaque context can be created/destroyed, consumes a configured evaluation-step budget and owns immutable UTF-8 strings through stable context-local handles. String payload bytes are bounded by the configured byte budget (allocator metadata/capacity is not charged); diagnostic retrieval is caller-buffer based and failure-atomic.
+- An opaque context can be created/destroyed, consumes a configured evaluation-step budget and owns immutable UTF-8 strings through stable context-local handles. String payload bytes plus one per-handle vector descriptor are charged against the configured byte budget (allocator capacity/fragmentation overhead is not charged); diagnostic retrieval is caller-buffer based and failure-atomic.
 - Strings preserve embedded NUL bytes, reject invalid UTF-8, compare by byte content and can be copied into caller-owned buffers. Handles remain valid until context destruction; no collection or individual string reclamation is implemented.
 - Exported helpers: truthiness, equality and Number add/subtract/multiply/divide.
 - Helpers do not allocate, collect, retain values or require roots. Output slots are written only after input validation succeeds.

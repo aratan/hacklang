@@ -314,6 +314,7 @@ pub extern "C" fn hl_cranelift_string_new(context: *mut HlCraneliftContext, byte
     if context.is_null() || out_value.is_null() || (bytes.is_null() && length != 0) { return HL_RUNTIME_NULL_POINTER; }
     if length > isize::MAX as usize { return HL_RUNTIME_INVALID_LIMIT; }
     let context = unsafe { &mut *context };
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
     let input = if length == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(bytes, length) } };
     if core::str::from_utf8(input).is_err() { return HL_RUNTIME_INVALID_UTF8; }
     let Ok(length_u64) = u64::try_from(length) else { return HL_RUNTIME_INVALID_LIMIT; };
@@ -496,6 +497,76 @@ mod tests {
         assert_eq!(byte, 0x55);
         assert_eq!(length, 77);
         assert_eq!(code, 88);
+        assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
+    }
+
+    #[test]
+    fn strings_preserve_embedded_nul_and_have_value_semantics() {
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(100, 64, &mut context), HL_RUNTIME_OK);
+        let source = [b'A', 0, b'B'];
+        let mut first = HlCraneliftValue::boolean(false);
+        let mut second = HlCraneliftValue::number(99.0);
+        assert_eq!(hl_cranelift_string_new(context, source.as_ptr(), source.len(), &mut first), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_string_new(context, source.as_ptr(), source.len(), &mut second), HL_RUNTIME_OK);
+
+        let mut equal = 0u8;
+        assert_eq!(hl_cranelift_string_equal(context, &first, &second, &mut equal), HL_RUNTIME_OK);
+        assert_eq!(equal, 1);
+        let mut truthy = 0u8;
+        assert_eq!(hl_cranelift_string_truthy(context, &first, &mut truthy), HL_RUNTIME_OK);
+        assert_eq!(truthy, 1);
+
+        let mut copied = [0u8; 3];
+        let mut copied_len = 0usize;
+        assert_eq!(
+            hl_cranelift_string_copy(context, &first, copied.as_mut_ptr(), copied.len(), &mut copied_len),
+            HL_RUNTIME_OK
+        );
+        assert_eq!(copied_len, 3);
+        assert_eq!(copied, source);
+
+        let mut empty = HlCraneliftValue::number(1.0);
+        assert_eq!(hl_cranelift_string_new(context, core::ptr::null(), 0, &mut empty), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_string_truthy(context, &empty, &mut truthy), HL_RUNTIME_OK);
+        assert_eq!(truthy, 0);
+        assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
+    }
+
+    #[test]
+    fn strings_reject_invalid_utf8_and_enforce_heap_budget_atomically() {
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(100, 3, &mut context), HL_RUNTIME_OK);
+        let valid = [b'a', b'b', b'c'];
+        let mut output = HlCraneliftValue::number(77.0);
+        assert_eq!(hl_cranelift_string_new(context, valid.as_ptr(), valid.len(), &mut output), HL_RUNTIME_OK);
+        let before = output;
+
+        let invalid = [0xC3u8, 0x28u8];
+        assert_eq!(hl_cranelift_string_new(context, invalid.as_ptr(), invalid.len(), &mut output), HL_RUNTIME_INVALID_UTF8);
+        assert_eq!(output, before);
+
+        let extra = [b'x'];
+        assert_eq!(hl_cranelift_string_new(context, extra.as_ptr(), extra.len(), &mut output), HL_RUNTIME_RESOURCE_LIMIT);
+        assert_eq!(output, before);
+        assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
+    }
+
+    #[test]
+    fn string_copy_small_buffer_preserves_outputs() {
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(10, 8, &mut context), HL_RUNTIME_OK);
+        let source = b"abc";
+        let mut value = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_string_new(context, source.as_ptr(), source.len(), &mut value), HL_RUNTIME_OK);
+        let mut byte = 0x55;
+        let mut length = 77usize;
+        assert_eq!(
+            hl_cranelift_string_copy(context, &value, &mut byte, 1, &mut length),
+            HL_RUNTIME_BUFFER_TOO_SMALL
+        );
+        assert_eq!(byte, 0x55);
+        assert_eq!(length, 77);
         assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
     }
 

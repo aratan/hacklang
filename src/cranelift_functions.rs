@@ -421,6 +421,12 @@ pub fn emit_function_object(
                 cell_ptrs.insert(*captured, parameters[argument_index]);
                 argument_index += 1;
             }
+            // Allocate captured cells in the deterministic FunctionActivationPlan order.
+            for binding in &activation.captured_cells {
+                let stack_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+                let pointer = builder.ins().stack_addr(pointer_type, stack_slot, 0);
+                cell_ptrs.insert(*binding, pointer);
+            }
             let mut planned_parameters = Vec::with_capacity(activation.parameter_slots.len());
             for _destination in &activation.parameter_slots {
                 planned_parameters.push(parameters[argument_index]);
@@ -428,12 +434,10 @@ pub fn emit_function_object(
             }
             for (parameter_index, binding) in function.params.iter().enumerate() {
                 let value = planned_parameters[parameter_index];
-                if let Some(slot) = activation.cell_slots.get(binding) {
-                    let stack_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
-                    let pointer = builder.ins().stack_addr(pointer_type, stack_slot, 0);
+                if activation.cell_slots.contains_key(binding) {
+                    let pointer = cell_ptrs.get(binding).copied()
+                        .ok_or_else(|| format!("Falta celda planificada para parámetro {}", binding.0))?;
                     builder.ins().store(MemFlagsData::new(), value, pointer, 0);
-                    let _ = slot;
-                    cell_ptrs.insert(*binding, pointer);
                 } else {
                     values.insert(*binding, TypedValue { value, ty: ValueType::Number });
                 }
@@ -459,10 +463,9 @@ pub fn emit_function_object(
                                     if lowered.ty != ValueType::Number {
                                         return Err(format!("La celda capturada {} debe contener number", binding.0));
                                     }
-                                    let stack_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
-                                    let pointer = builder.ins().stack_addr(module.target_config().pointer_type(), stack_slot, 0);
+                                    let pointer = cell_ptrs.get(binding).copied()
+                                        .ok_or_else(|| format!("Falta celda planificada para local {}", binding.0))?;
                                     builder.ins().store(MemFlagsData::new(), lowered.value, pointer, 0);
-                                    cell_ptrs.insert(*binding, pointer);
                                 } else {
                                     values.insert(*binding, lowered);
                                 }

@@ -15,7 +15,7 @@ La última ampliación es código pendiente de validación CI en esta rama. No d
 
 ## Comandos y responsabilidades
 
-- `hl run`: intérprete Rust; referencia semántica y ruta de ejecución completa actual.
+- `hl run`: intérprete Rust por defecto; referencia semántica y ruta de ejecución completa actual. La migración deberá ofrecer `hl run --backend cranelift` como ruta opt-in cuando Cranelift pueda ejecutar programas completos.
 - `hl check`: análisis estático.
 - `hl build`: backend C actual (HIR → C → GCC/Clang).
 - Cranelift: backend experimental de generación de objetos. Todavía no está conectado a `hl build` ni proporciona runtime/ejecutable completo.
@@ -48,7 +48,7 @@ Bajar statements de módulo, globals/celdas de módulo, declaraciones y llamadas
 
 ## Fase E — integración de producto
 
-Añadir `hl build --backend cranelift` como ruta opt-in cuando A–D estén completas. Enlazar y empaquetar runtime, validar stdout/stderr, exit status, rutas, recursos y plataformas. Ejecutar corpus completo por intérprete, backend C y Cranelift.
+Añadir `hl run --backend cranelift` y `hl build --backend cranelift` como rutas opt-in cuando A–D estén completas. `run` ejecutará el programa nativo temporal y propagará stdout/stderr/exit status; `build` conservará el artefacto solicitado. Enlazar y empaquetar runtime, validar rutas, recursos y plataformas. Ejecutar corpus completo por intérprete, backend C y Cranelift.
 
 Solo cambiar el backend predeterminado cuando exista paridad completa, CI de release, sanitizers, documentación de plataformas y rollback probado. Eliminar C es posterior a esa aceptación, no un requisito para empezar a usar Cranelift.
 

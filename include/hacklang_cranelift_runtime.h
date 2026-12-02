@@ -12,7 +12,8 @@ enum {
     HL_VALUE_NUMBER = 1,
     HL_VALUE_BOOL = 2,
     HL_VALUE_STRING = 3,
-    HL_VALUE_ARRAY = 4
+    HL_VALUE_ARRAY = 4,
+    HL_VALUE_MAP = 5
 };
 
 enum {
@@ -27,7 +28,8 @@ enum {
     HL_RUNTIME_BUFFER_TOO_SMALL = 8,
     HL_RUNTIME_INVALID_UTF8 = 9,
     HL_RUNTIME_INVALID_INDEX = 10,
-    HL_RUNTIME_OUT_OF_BOUNDS = 11
+    HL_RUNTIME_OUT_OF_BOUNDS = 11,
+    HL_RUNTIME_KEY_NOT_FOUND = 12
 };
 
 typedef struct HlCraneliftContext HlCraneliftContext;
@@ -59,6 +61,45 @@ int32_t hl_cranelift_value_equal_context(
     const HlCraneliftValue *right,
     uint8_t *out_bool
 );
+typedef struct HlCraneliftMapEntry {
+    HlCraneliftValue key;
+    HlCraneliftValue value;
+} HlCraneliftMapEntry;
+
+int32_t hl_cranelift_map_new(
+    HlCraneliftContext *context,
+    const HlCraneliftMapEntry *entries,
+    size_t length,
+    HlCraneliftValue *out_map
+);
+int32_t hl_cranelift_map_clone(
+    HlCraneliftContext *context,
+    const HlCraneliftValue *map,
+    HlCraneliftValue *out_map
+);
+int32_t hl_cranelift_map_len(
+    const HlCraneliftContext *context,
+    const HlCraneliftValue *map,
+    size_t *out_length
+);
+int32_t hl_cranelift_map_truthy(
+    const HlCraneliftContext *context,
+    const HlCraneliftValue *map,
+    uint8_t *out_bool
+);
+int32_t hl_cranelift_map_get(
+    HlCraneliftContext *context,
+    const HlCraneliftValue *map,
+    const HlCraneliftValue *key,
+    HlCraneliftValue *out_value
+);
+int32_t hl_cranelift_map_set(
+    HlCraneliftContext *context,
+    const HlCraneliftValue *map,
+    const HlCraneliftValue *key,
+    const HlCraneliftValue *value
+);
+
 int32_t hl_cranelift_array_new(
     HlCraneliftContext *context,
     const HlCraneliftValue *items,

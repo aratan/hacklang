@@ -1011,6 +1011,10 @@ const _: () = {
     assert!(offset_of!(HlCraneliftValue, tag) == 0);
     assert!(offset_of!(HlCraneliftValue, flags) == 4);
     assert!(offset_of!(HlCraneliftValue, payload) == 8);
+    assert!(size_of::<HlCraneliftMapEntry>() == 32);
+    assert!(align_of::<HlCraneliftMapEntry>() == 8);
+    assert!(offset_of!(HlCraneliftMapEntry, key) == 0);
+    assert!(offset_of!(HlCraneliftMapEntry, value) == 16);
 };
 
 #[cfg(test)]
@@ -1024,6 +1028,10 @@ mod tests {
         assert_eq!(offset_of!(HlCraneliftValue, tag), 0);
         assert_eq!(offset_of!(HlCraneliftValue, flags), 4);
         assert_eq!(offset_of!(HlCraneliftValue, payload), 8);
+        assert_eq!(size_of::<HlCraneliftMapEntry>(), 32);
+        assert_eq!(align_of::<HlCraneliftMapEntry>(), 8);
+        assert_eq!(offset_of!(HlCraneliftMapEntry, key), 0);
+        assert_eq!(offset_of!(HlCraneliftMapEntry, value), 16);
     }
 
     #[test]

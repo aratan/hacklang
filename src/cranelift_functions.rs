@@ -10,6 +10,7 @@ use crate::{
     memory::{self, ActivationBindingSlot, MemoryPlan},
 };
 use crate::cranelift_typed::{TypedValue, ValueType, Values};
+use crate::cranelift_control::{lower_statements_with, LoopBlocks};
 use cranelift_codegen::ir::{condcodes::FloatCC, types, AbiParam, BlockArg, InstBuilder, MemFlagsData, StackSlotData, StackSlotKind};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
@@ -147,6 +148,60 @@ fn infer_expression_type(
     })
 }
 
+fn infer_statement_return_type(
+    statements: &[Statement],
+    values: &mut HashMap<BindingId, ValueType>,
+    bindings: &HashMap<BindingId, FunctionId>,
+    returns: &HashMap<FunctionId, ValueType>,
+) -> Result<Option<ValueType>, String> {
+    let mut result = None;
+    for statement in statements {
+        let found = match &statement.kind {
+            StmtKind::Let { binding, value } if matches!(value.kind, ExprKind::Closure(_)) => None,
+            StmtKind::Let { binding, value } => {
+                if let Some(ty) = infer_expression_type(value, values, bindings, returns)? {
+                    values.insert(*binding, ty);
+                }
+                None
+            }
+            StmtKind::Assign { binding, value } => {
+                if let Some(ty) = infer_expression_type(value, values, bindings, returns)? {
+                    values.insert(*binding, ty);
+                }
+                None
+            }
+            StmtKind::Return(expression) => infer_expression_type(expression, values, bindings, returns)?,
+            StmtKind::Block { statements, .. } => {
+                let mut nested = values.clone();
+                infer_statement_return_type(statements, &mut nested, bindings, returns)?
+            }
+            StmtKind::If { then_body, else_body, .. } => {
+                let mut yes = values.clone();
+                let mut no = values.clone();
+                let a = infer_statement_return_type(then_body, &mut yes, bindings, returns)?;
+                let b = infer_statement_return_type(else_body, &mut no, bindings, returns)?;
+                match (a, b) {
+                    (Some(a), Some(b)) if a != b => return Err("Las ramas de retorno de una función deben tener el mismo tipo".into()),
+                    (Some(a), _) | (_, Some(a)) => Some(a),
+                    _ => None,
+                }
+            }
+            StmtKind::While { body, .. } => {
+                let mut nested = values.clone();
+                infer_statement_return_type(body, &mut nested, bindings, returns)?
+            }
+            _ => None,
+        };
+        if let Some(ty) = found {
+            if result.is_some_and(|previous| previous != ty) {
+                return Err("Una función no puede devolver tipos incompatibles en distintas rutas".into());
+            }
+            result = Some(ty);
+        }
+    }
+    Ok(result)
+}
+
 fn infer_return_types(
     program: &Program,
     bindings: &HashMap<BindingId, FunctionId>,
@@ -169,12 +224,9 @@ fn infer_return_types(
                 None if function.body.statements.is_empty() && function.body.implicit_zero_return => {
                     Some(ValueType::Number)
                 }
-                None if function.body.statements.iter().any(|statement|
-                    matches!(statement.kind, StmtKind::Return(_))) => Some(ValueType::Number),
-                None => return Err(format!(
-                    "FunctionId {} aún requiere lowering de cuerpo con sentencias",
-                    function.id.0
-                )),
+                None => infer_statement_return_type(
+                    &function.body.statements, &mut values, bindings, &returns
+                )?.or_else(|| if function.body.implicit_zero_return { Some(ValueType::Number) } else { None }),
             };
             if let Some(ty) = inferred {
                 if returns.get(&function.id) != Some(&ty) {
@@ -457,65 +509,33 @@ pub fn emit_function_object(
                     &arities, &cell_ptrs, &function_captures
                 )?),
                 None => {
-                    let mut reachable = true;
-                    for statement in &function.body.statements {
-                        if !reachable { break; }
-                        match &statement.kind {
-                            StmtKind::Let { binding, value } if bindings.contains_key(binding) => {}
-                            StmtKind::Let { binding, value } => {
-                                let lowered = lower_expression_with_calls(
-                                    &mut builder, value, &values, &bindings, &returns, &local_function_refs,
-                                    &arities, &cell_ptrs, &function_captures
-                                )?;
-                                if activation.cell_slots.contains_key(binding) {
-                                    if lowered.ty != ValueType::Number {
-                                        return Err(format!("La celda capturada {} debe contener number", binding.0));
-                                    }
-                                    let pointer = cell_ptrs.get(binding).copied()
-                                        .ok_or_else(|| format!("Falta celda planificada para local {}", binding.0))?;
-                                    builder.ins().store(MemFlagsData::new(), lowered.value, pointer, 0);
-                                } else {
-                                    values.insert(*binding, lowered);
+                    let mut loops: Vec<LoopBlocks> = Vec::new();
+                    let mut lower_expr = |builder: &mut FunctionBuilder<'_>, expression: &Expression, values: &Values| {
+                        lower_expression_with_calls(
+                            builder, expression, values, &bindings, &returns, &local_function_refs,
+                            &arities, &cell_ptrs, &function_captures
+                        )
+                    };
+                    let mut write_binding = |builder: &mut FunctionBuilder<'_>, binding: BindingId, lowered: TypedValue, values: &mut Values| {
+                        if let Some(pointer) = cell_ptrs.get(&binding).copied() {
+                            if lowered.ty != ValueType::Number {
+                                return Err("Las celdas compartidas Cranelift de esta fase requieren number".into());
+                            }
+                            builder.ins().store(MemFlagsData::new(), lowered.value, pointer, 0);
+                        } else {
+                            if let Some(previous) = values.get(&binding) {
+                                if previous.ty != lowered.ty {
+                                    return Err("Cambio de tipo en asignación Cranelift".into());
                                 }
                             }
-                            StmtKind::Assign { binding, value } => {
-                                let lowered = lower_expression_with_calls(
-                                    &mut builder, value, &values, &bindings, &returns, &local_function_refs,
-                                    &arities, &cell_ptrs, &function_captures
-                                )?;
-                                if let Some(pointer) = cell_ptrs.get(binding).copied() {
-                                    if lowered.ty != ValueType::Number {
-                                        return Err("Las celdas compartidas Cranelift de esta fase requieren number".into());
-                                    }
-                                    builder.ins().store(MemFlagsData::new(), lowered.value, pointer, 0);
-                                } else {
-                                    let previous = values.get(binding).ok_or_else(|| format!("Binding {} no inicializado", binding.0))?;
-                                    if previous.ty != lowered.ty { return Err("Cambio de tipo en asignación Cranelift".into()); }
-                                    values.insert(*binding, lowered);
-                                }
-                            }
-                            StmtKind::Return(expression) => {
-                                let lowered = lower_expression_with_calls(
-                                    &mut builder, expression, &values, &bindings, &returns, &local_function_refs,
-                                    &arities, &cell_ptrs, &function_captures
-                                )?;
-                                let result = match lowered.ty {
-                                    ValueType::Number => lowered.value,
-                                    ValueType::Bool => {
-                                        let condition = builder.ins().icmp_imm_u(
-                                            cranelift_codegen::ir::condcodes::IntCC::NotEqual, lowered.value, 0);
-                                        let yes = builder.ins().f64const(1.0);
-                                        let no = builder.ins().f64const(0.0);
-                                        builder.ins().select(condition, yes, no)
-                                    }
-                                };
-                                builder.ins().return_(&[result]);
-                                reachable = false;
-                            }
-                            StmtKind::Block { .. } => return Err("Bloques anidados dentro de una función Cranelift aún no están soportados".into()),
-                            other => return Err(format!("Sentencia Cranelift no soportada en función con capturas: {:?}", other)),
+                            values.insert(binding, lowered);
                         }
-                    }
+                        Ok(())
+                    };
+                    let reachable = lower_statements_with(
+                        &mut builder, &function.body.statements, &mut values, &mut loops,
+                        &mut lower_expr, &mut write_binding
+                    )?;
                     if reachable {
                         Some(TypedValue { value: builder.ins().f64const(0.0), ty: ValueType::Number })
                     } else {
@@ -720,4 +740,78 @@ mod tests {
         assert!(emit_function_object(&program, &plan, &path).is_err());
         assert!(!path.exists(), "escaping closure must not leave a partial object");
     }
+    #[test]
+    fn lowers_if_else_and_early_returns_inside_function_bodies() {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            assert_eq!(run_function(
+                "let choose = |x| (if (x > 0) (return 11;) else (return 22;));",
+                0, 3.0
+            ), 11.0);
+            assert_eq!(run_function(
+                "let choose = |x| (if (x > 0) (return 11;) else (return 22;));",
+                0, -3.0
+            ), 22.0);
+        }
+    }
+
+    #[test]
+    fn lowers_loop_control_and_calls_in_function_conditions() {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        assert_eq!(run_function(
+            "let positive = |x| x > 0; let sum = |n| (let i = 0; let total = 0; while (positive(n - i)) (i = i + 1; if (i ~ 3) (continue;); if (i ~ 6) (break;); total = total + i;); return total;);",
+            1, 8.0
+        ), 12.0);
+    }
+
+
+    #[test]
+    fn shares_mutable_capture_cells_across_branches_and_nested_blocks() {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        assert_eq!(
+            run_function(
+                "let factory = |x| (let mutate = |flag| (if (flag > 0) (x = x + 1;) else (x = x + 2;); (x = x + 3;); return x;); return mutate(1) + mutate(0););",
+                0,
+                10.0,
+            ),
+            33.0,
+        );
+    }
+
+    #[test]
+    fn shares_mutable_capture_cells_across_loop_iterations() {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        assert_eq!(
+            run_function(
+                "let factory = |x| (let increment = |n| (while (n > 0) (x = x + 1; n = n - 1;); return x;); return increment(3););",
+                0,
+                10.0,
+            ),
+            13.0,
+        );
+    }
+
+    #[test]
+    fn supports_one_returning_branch_and_boolean_return_in_function_body() {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            assert_eq!(
+                run_function(
+                    "let choose = |x| (if (x > 0) (return true;); return false;);",
+                    0,
+                    1.0,
+                ),
+                1.0,
+            );
+            assert_eq!(
+                run_function(
+                    "let choose = |x| (if (x > 0) (return true;); return false;);",
+                    0,
+                    -1.0,
+                ),
+                0.0,
+            );
+        }
+    }
+
 }

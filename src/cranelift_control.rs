@@ -14,7 +14,7 @@ use cranelift_module::{default_libcall_names, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 
 #[derive(Clone)]
-struct LoopBlocks {
+pub(crate) struct LoopBlocks {
     header: Block,
     exit: Block,
     carried: Vec<crate::hir::BindingId>,
@@ -28,11 +28,13 @@ fn block_arguments(values: &Values, bindings: &[crate::hir::BindingId]) -> Resul
     }).collect()
 }
 
-fn lower_statements(
+pub(crate) fn lower_statements_with(
     builder: &mut FunctionBuilder<'_>,
     statements: &[crate::hir::Statement],
     values: &mut Values,
     loops: &mut Vec<LoopBlocks>,
+    lower_expr: &mut dyn FnMut(&mut FunctionBuilder<'_>, &crate::hir::Expression, &Values) -> Result<TypedValue, String>,
+    write_binding: &mut dyn FnMut(&mut FunctionBuilder<'_>, crate::hir::BindingId, TypedValue, &mut Values) -> Result<(), String>,
 ) -> Result<bool, String> {
     use crate::hir::StmtKind;
     let mut reachable = true;
@@ -40,25 +42,22 @@ fn lower_statements(
         if !reachable { break; }
         match &statement.kind {
             StmtKind::Let { binding, value } => {
-                let value = lower_expression(builder, value, values)?;
-                values.insert(*binding, value);
+                // Function declarations are resolved statically and emitted separately.
+                if matches!(value.kind, crate::hir::ExprKind::Closure(_)) { continue; }
+                let lowered = lower_expr(builder, value, values)?;
+                write_binding(builder, *binding, lowered, values)?;
             }
             StmtKind::Assign { binding, value } => {
-                let previous = values.get(binding)
-                    .ok_or_else(|| format!("Asignación a binding {:?} no inicializado", binding))?;
-                let value = lower_expression(builder, value, values)?;
-                if value.ty != previous.ty {
-                    return Err(format!("Cambio de tipo no permitido en binding {:?}", binding));
-                }
-                values.insert(*binding, value);
+                let lowered = lower_expr(builder, value, values)?;
+                write_binding(builder, *binding, lowered, values)?;
             }
             StmtKind::Block { statements, .. } => {
                 let visible: std::collections::HashSet<_> = values.keys().copied().collect();
-                reachable = lower_statements(builder, statements, values, loops)?;
+                reachable = lower_statements_with(builder, statements, values, loops, lower_expr, write_binding)?;
                 values.retain(|binding, _| visible.contains(binding));
             }
             StmtKind::If { condition, then_body, else_body, .. } => {
-                let condition = lower_expression(builder, condition, values)?;
+                let condition = lower_expr(builder, condition, values)?;
                 if condition.ty != ValueType::Bool {
                     return Err("La condición de if debe ser bool".into());
                 }
@@ -80,7 +79,7 @@ fn lower_statements(
                 builder.switch_to_block(then_block);
                 builder.seal_block(then_block);
                 let mut then_values = values.clone();
-                let then_reachable = lower_statements(builder, then_body, &mut then_values, loops)?;
+                let then_reachable = lower_statements_with(builder, then_body, &mut then_values, loops, lower_expr, write_binding)?;
                 if then_reachable {
                     let args = block_arguments(&then_values, &visible)?;
                     builder.ins().jump(merge_block, &args);
@@ -89,7 +88,7 @@ fn lower_statements(
                 builder.switch_to_block(else_block);
                 builder.seal_block(else_block);
                 let mut else_values = values.clone();
-                let else_reachable = lower_statements(builder, else_body, &mut else_values, loops)?;
+                let else_reachable = lower_statements_with(builder, else_body, &mut else_values, loops, lower_expr, write_binding)?;
                 if else_reachable {
                     let args = block_arguments(&else_values, &visible)?;
                     builder.ins().jump(merge_block, &args);
@@ -98,8 +97,6 @@ fn lower_statements(
                 builder.switch_to_block(merge_block);
                 builder.seal_block(merge_block);
                 if !then_reachable && !else_reachable {
-                    // This block has no incoming edge; terminate it so the IR
-                    // remains valid while preserving the unreachable flow state.
                     let zero = builder.ins().f64const(0.0);
                     builder.ins().return_(&[zero]);
                     reachable = false;
@@ -117,7 +114,6 @@ fn lower_statements(
                 let header = builder.create_block();
                 let body_block = builder.create_block();
                 let exit = builder.create_block();
-
                 let header_params: Vec<_> = carried.iter().map(|binding| {
                     let ty = match values[binding].ty {
                         ValueType::Number => types::F64,
@@ -141,7 +137,7 @@ fn lower_statements(
                     let ty = header_values[binding].ty;
                     header_values.insert(*binding, TypedValue { value: *parameter, ty });
                 }
-                let test = lower_expression(builder, condition, &header_values)?;
+                let test = lower_expr(builder, condition, &header_values)?;
                 if test.ty != ValueType::Bool {
                     return Err("La condición de while debe ser bool".into());
                 }
@@ -153,7 +149,7 @@ fn lower_statements(
                 builder.seal_block(body_block);
                 loops.push(LoopBlocks { header, exit, carried: carried.clone() });
                 let mut body_values = header_values.clone();
-                let body_reachable = lower_statements(builder, body, &mut body_values, loops)?;
+                let body_reachable = lower_statements_with(builder, body, &mut body_values, loops, lower_expr, write_binding)?;
                 loops.pop();
                 if body_reachable {
                     let backedge_args = block_arguments(&body_values, &carried)?;
@@ -167,7 +163,6 @@ fn lower_statements(
                     let ty = values[&binding].ty;
                     values.insert(binding, TypedValue { value: parameter, ty });
                 }
-                // Locals introduced inside the loop are not visible after it.
             }
             StmtKind::Break => {
                 let context = loops.last().cloned()
@@ -184,17 +179,44 @@ fn lower_statements(
                 reachable = false;
             }
             StmtKind::Return(expression) => {
-                let value = lower_expression(builder, expression, values)?;
-                if value.ty != ValueType::Number {
-                    return Err("El retorno del objeto Cranelift debe ser number".into());
-                }
-                builder.ins().return_(&[value.value]);
+                let value = lower_expr(builder, expression, values)?;
+                let result = match value.ty {
+                    ValueType::Number => value.value,
+                    ValueType::Bool => {
+                        let condition = builder.ins().icmp_imm_u(IntCC::NotEqual, value.value, 0);
+                        let yes = builder.ins().f64const(1.0);
+                        let no = builder.ins().f64const(0.0);
+                        builder.ins().select(condition, yes, no)
+                    }
+                };
+                builder.ins().return_(&[result]);
                 reachable = false;
             }
             other => return Err(format!("Sentencia HIR no soportada por Cranelift: {:?}", other)),
         }
     }
     Ok(reachable)
+}
+
+fn lower_statements(
+    builder: &mut FunctionBuilder<'_>,
+    statements: &[crate::hir::Statement],
+    values: &mut Values,
+    loops: &mut Vec<LoopBlocks>,
+) -> Result<bool, String> {
+    let mut lower_expr = |builder: &mut FunctionBuilder<'_>, expression: &crate::hir::Expression, values: &Values| {
+        lower_expression(builder, expression, values)
+    };
+    let mut write_binding = |_: &mut FunctionBuilder<'_>, binding: crate::hir::BindingId, value: TypedValue, values: &mut Values| {
+        if let Some(previous) = values.get(&binding) {
+            if previous.ty != value.ty {
+                return Err(format!("Cambio de tipo no permitido en binding {:?}", binding));
+            }
+        }
+        values.insert(binding, value);
+        Ok(())
+    };
+    lower_statements_with(builder, statements, values, loops, &mut lower_expr, &mut write_binding)
 }
 
 /// Emit an object exporting hl_entry() -> f64 from an existing HIR statement list.

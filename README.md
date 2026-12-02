@@ -14,7 +14,7 @@ HackLang ya permite:
 - analizar sintaxis y emitir diagnósticos con `hl check`;
 - generar ejecutables nativos con `hl build`, usando HIR, generación de C y GCC o Clang;
 - ejecutar funciones, closures, recursión, arrays, mapas y control de flujo en el intérprete;
-- compilar y ejecutar un subconjunto nativo que incluye funciones y closures, con pruebas diferenciales frente al intérprete.
+- compilar y ejecutar un subconjunto nativo experimental con Cranelift, incluyendo funciones, llamadas, recursión y closures no escapables; el lowering de sentencias dentro de funciones se está ampliando para reutilizar el mismo control de flujo que el emisor de nivel superior.
 
 **No es todavía una implementación completa de todas las características del lenguaje ni una distribución multiplataforma empaquetada.** La cobertura nativa es deliberadamente parcial y se amplía con pruebas.
 
@@ -91,7 +91,7 @@ El frontend es compartido: lexer → parser → AST. Desde el AST parten dos rut
 - **Intérprete:** evaluación en Rust.
 - **Backend nativo:** lowering AST→HIR, generación de C, runtime C y compilación con GCC o Clang.
 
-HIR resuelve ámbitos e identidades de bindings y sirve de entrada al generador C. No hay un segundo parser ni un AST alternativo. El backend nativo no ofrece todavía paridad completa con el intérprete.
+HIR resuelve ámbitos e identidades de bindings y sirve de entrada al generador C. No hay un segundo parser ni un AST alternativo. El backend C sigue siendo el backend de producto. Cranelift continúa aislado de `hl build`: ya dispone de lowering Number/Bool y funciones/closures limitadas, y ahora comparte la implementación de bloques, `if/else`, `while`, `break`, `continue` y `return` entre el emisor de control de flujo y el emisor de funciones. La ampliación de control de flujo en funciones y closures no escapables pasó la CI completa y la comparación intérprete/backend nativo en el HEAD de código `841a9624f88a050e8c8e2499089f69fb3290cff6`. Esto valida únicamente el subconjunto cubierto; no equivale a paridad completa ni a una ruta de compilación de producto.
 
 El modelo de memoria/vida útil y el análisis de escapes están implementados y probados para el subconjunto nativo actual. El runtime C utiliza almacenamiento regional, frames y celdas estables para capturas; el tracing collector está especializado en ciclos del grafo de celdas/closures, no es un GC general para todos los objetos. Este trabajo no forma parte de los pendientes del MVP y no debe reabrirse sin una regresión reproducible.
 

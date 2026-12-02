@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use cranelift_codegen::ir::{types, AbiParam, FloatCC, InstBuilder};
+use cranelift_codegen::ir::{condcodes::{FloatCC, IntCC}, types, AbiParam, InstBuilder};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{default_libcall_names, Linkage, Module};
@@ -37,7 +37,10 @@ fn lower_expression(
         }),
         ExprKind::Number(_) => Err("NaN e infinito no backend Cranelift aún no están soportados".into()),
         ExprKind::Bool(value) => Ok(TypedValue {
-            value: builder.ins().bconst(types::B1, *value),
+            value: {
+                let zero = builder.ins().iconst(types::I64, 0);
+                builder.ins().icmp_imm(if *value { IntCC::Equal } else { IntCC::NotEqual }, zero, 0)
+            },
             ty: ValueType::Bool,
         }),
         ExprKind::Binary { op, left, right } => {

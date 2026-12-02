@@ -45,8 +45,8 @@ fn static_function_bindings(program: &Program) -> HashMap<BindingId, FunctionId>
     for statement in &program.statements {
         if let StmtKind::Let { binding, value } = &statement.kind {
             if !assigned.contains(binding) {
-                if let ExprKind::Closure(function) = value.kind {
-                    functions.insert(*binding, function);
+                if let ExprKind::Closure(function) = &value.kind {
+                    functions.insert(*binding, *function);
                 }
             }
         }
@@ -58,8 +58,8 @@ fn static_function_bindings(program: &Program) -> HashMap<BindingId, FunctionId>
                 if assigned.contains(binding) || functions.contains_key(binding) {
                     continue;
                 }
-                if let ExprKind::Read(source) = value.kind {
-                    if let Some(function) = functions.get(&source).copied() {
+                if let ExprKind::Read(source) = &value.kind {
+                    if let Some(function) = functions.get(source).copied() {
                         functions.insert(*binding, function);
                         changed = true;
                     }
@@ -75,9 +75,9 @@ fn resolve_direct_callee(
     callee: &Expression,
     bindings: &HashMap<BindingId, FunctionId>,
 ) -> Result<FunctionId, String> {
-    match callee.kind {
-        ExprKind::Closure(id) => Ok(id),
-        ExprKind::Read(binding) => bindings.get(&binding).copied()
+    match &callee.kind {
+        ExprKind::Closure(id) => Ok(*id),
+        ExprKind::Read(binding) => bindings.get(binding).copied()
             .ok_or_else(|| format!("La llamada Cranelift no es estáticamente resoluble (BindingId {})", binding.0)),
         _ => Err("Cranelift requiere una llamada directa a una función conocida".into()),
     }
@@ -183,7 +183,7 @@ fn lower_expression_with_calls(
     values: &Values,
     bindings: &HashMap<BindingId, FunctionId>,
     returns: &HashMap<FunctionId, ValueType>,
-    function_refs: &HashMap<FunctionId, cranelift_module::FuncId>,
+    function_refs: &HashMap<FunctionId, cranelift_codegen::ir::FuncRef>,
 ) -> Result<TypedValue, String> {
     match &expression.kind {
         ExprKind::Call { callee, args } => {
@@ -200,14 +200,19 @@ fn lower_expression_with_calls(
                 }
                 lowered_args.push(value.value);
             }
-            let call = builder.ins().call(
-                builder.func.dfg.ext_funcs[builder.func.dfg.ext_funcs.len() - 1].name,
-                &[],
-            );
-            let _ = call;
-            let _ = reference;
-            let _ = target_return;
-            Err("internal: la referencia de llamada debe importarse en el contexto de la función".into())
+            let call = builder.ins().call(reference, &lowered_args);
+            let raw = builder.inst_results(call)[0];
+            match target_return {
+                ValueType::Number => Ok(TypedValue { value: raw, ty: ValueType::Number }),
+                ValueType::Bool => {
+                    let zero = builder.ins().f64const(0.0);
+                    let predicate = builder.ins().fcmp(FloatCC::NotEqual, raw, zero);
+                    let yes = builder.ins().iconst(types::I8, 1);
+                    let no = builder.ins().iconst(types::I8, 0);
+                    let value = builder.ins().select(predicate, yes, no);
+                    Ok(TypedValue { value, ty: ValueType::Bool })
+                }
+            }
         }
         ExprKind::Binary { op, left, right } => {
             let left = lower_expression_with_calls(builder, left, values, bindings, returns, function_refs)?;
@@ -329,6 +334,9 @@ pub fn emit_function_object(
             builder.switch_to_block(entry);
             builder.seal_block(entry);
 
+            let local_function_refs: HashMap<_, _> = function_refs.iter()
+                .map(|(id, function_ref)| (*id, module.declare_func_in_func(*function_ref, builder.func)))
+                .collect();
             let activation = &memory.function_activations[&function.id];
             let parameters = builder.block_params(entry).to_vec();
             let mut values = Values::new();
@@ -345,7 +353,7 @@ pub fn emit_function_object(
 
             let result = match &function.body.expression {
                 Some(expression) => lower_expression_with_calls(
-                    &mut builder, expression, &values, &bindings, &returns, &function_refs
+                    &mut builder, expression, &values, &bindings, &returns, &local_function_refs
                 )?,
                 None if function.body.implicit_zero_return => TypedValue {
                     value: builder.ins().f64const(0.0), ty: ValueType::Number,

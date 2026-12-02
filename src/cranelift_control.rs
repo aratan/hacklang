@@ -457,6 +457,60 @@ mod tests {
     }
 
     #[test]
+    fn carries_boolean_bindings_through_if_and_while_ssa_merges() {
+        let statements = vec![
+            statement(0, StmtKind::Let {
+                binding: BindingId(0),
+                value: Expression { id: ExprId(0), kind: ExprKind::Bool(true) },
+            }),
+            statement(1, StmtKind::Let {
+                binding: BindingId(1),
+                value: number(1, 0.0),
+            }),
+            statement(2, StmtKind::While {
+                scope: ScopeId(1),
+                condition: binary(4, BinaryOp::Less, read(2, 1), number(3, 2.0)),
+                body: vec![
+                    statement(3, StmtKind::If {
+                        condition: binary(7, BinaryOp::Equal, read(5, 1), number(6, 0.0)),
+                        then_scope: ScopeId(2),
+                        then_body: vec![statement(4, StmtKind::Assign {
+                            binding: BindingId(0),
+                            value: Expression { id: ExprId(8), kind: ExprKind::Bool(false) },
+                        })],
+                        else_scope: Some(ScopeId(3)),
+                        else_body: vec![statement(5, StmtKind::Assign {
+                            binding: BindingId(0),
+                            value: Expression { id: ExprId(9), kind: ExprKind::Bool(true) },
+                        })],
+                    }),
+                    statement(6, StmtKind::Assign {
+                        binding: BindingId(1),
+                        value: binary(12, BinaryOp::Add, read(10, 1), number(11, 1.0)),
+                    }),
+                ],
+            }),
+            statement(7, StmtKind::If {
+                condition: read(13, 0),
+                then_scope: ScopeId(4),
+                then_body: vec![statement(8, StmtKind::Return(number(14, 1.0)))],
+                else_scope: Some(ScopeId(5)),
+                else_body: vec![statement(9, StmtKind::Return(number(15, 0.0)))],
+            }),
+        ];
+
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        assert_eq!(run_native(&statements), 1.0);
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        {
+            let path = std::env::temp_dir().join("hacklang-cranelift-bool-ssa-portable.o");
+            emit_control_flow_object(&statements, &path).expect("emit boolean SSA object");
+            assert!(!std::fs::read(&path).expect("read object").is_empty());
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[test]
     fn lowers_all_numeric_arithmetic_operators() {
         let expression = binary(
             5, BinaryOp::Div,

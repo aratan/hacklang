@@ -1,10 +1,11 @@
-//! Statement-level typed lowering for the isolated Cranelift backend.
-//! Supports numeric/bool values and if/else with explicit SSA block parameters.
-//! It is deliberately not wired into hl build. Loops and branch returns are not yet supported.
+//! Isolated typed HIR -> Cranelift lowering for numeric/bool control flow.
+//! Emits an ELF object exporting hl_entry() -> f64. Not connected to hl build.
 
 use std::{collections::HashMap, path::Path};
 
-use cranelift_codegen::ir::{condcodes::{FloatCC, IntCC}, types, AbiParam, BlockArg, InstBuilder};
+use cranelift_codegen::ir::{
+    condcodes::{FloatCC, IntCC}, types, AbiParam, Block, BlockArg, InstBuilder, TrapCode,
+};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{default_libcall_names, Linkage, Module};
@@ -21,6 +22,13 @@ struct TypedValue {
 
 type Values = HashMap<crate::hir::BindingId, TypedValue>;
 
+#[derive(Clone)]
+struct LoopBlocks {
+    header: Block,
+    exit: Block,
+    carried: Vec<crate::hir::BindingId>,
+}
+
 fn lower_expression(
     builder: &mut FunctionBuilder<'_>,
     expression: &crate::hir::Expression,
@@ -32,13 +40,7 @@ fn lower_expression(
             Ok(TypedValue { value: builder.ins().f64const(*value), ty: ValueType::Number }),
         ExprKind::Number(_) => Err("NaN e infinito no backend Cranelift aún no están soportados".into()),
         ExprKind::Bool(value) => {
-            let zero64 = builder.ins().iconst(types::I64, 0);
-            let condition = builder.ins().icmp_imm(
-                if *value { IntCC::Equal } else { IntCC::NotEqual }, zero64, 0,
-            );
-            let one = builder.ins().iconst(types::I8, 1);
-            let zero8 = builder.ins().iconst(types::I8, 0);
-            let value = builder.ins().select(condition, one, zero8);
+            let value = builder.ins().iconst(types::I8, i64::from(*value));
             Ok(TypedValue { value, ty: ValueType::Bool })
         }
         ExprKind::Read(binding) => values.get(binding).copied()
@@ -70,17 +72,28 @@ fn lower_expression(
                 }
             }
         }
-        _ => Err(format!("Expresión HIR no soportada por el lowering de control Cranelift: {:?}", expression.kind)),
+        _ => Err(format!("Expresión HIR no soportada por Cranelift: {:?}", expression.kind)),
     }
+}
+
+fn block_arguments(values: &Values, bindings: &[crate::hir::BindingId]) -> Result<Vec<BlockArg>, String> {
+    bindings.iter().map(|binding| {
+        values.get(binding)
+            .map(|value| BlockArg::Value(value.value))
+            .ok_or_else(|| format!("Binding de control {:?} no disponible", binding))
+    }).collect()
 }
 
 fn lower_statements(
     builder: &mut FunctionBuilder<'_>,
     statements: &[crate::hir::Statement],
     values: &mut Values,
-) -> Result<(), String> {
+    loops: &mut Vec<LoopBlocks>,
+) -> Result<bool, String> {
     use crate::hir::StmtKind;
+    let mut reachable = true;
     for statement in statements {
+        if !reachable { break; }
         match &statement.kind {
             StmtKind::Let { binding, value } => {
                 let value = lower_expression(builder, value, values)?;
@@ -97,7 +110,7 @@ fn lower_statements(
             }
             StmtKind::Block { statements, .. } => {
                 let visible: std::collections::HashSet<_> = values.keys().copied().collect();
-                lower_statements(builder, statements, values)?;
+                reachable = lower_statements(builder, statements, values, loops)?;
                 values.retain(|binding, _| visible.contains(binding));
             }
             StmtKind::If { condition, then_body, else_body, .. } => {
@@ -105,7 +118,6 @@ fn lower_statements(
                 if condition.ty != ValueType::Bool {
                     return Err("La condición de if debe ser bool".into());
                 }
-
                 let mut visible: Vec<_> = values.keys().copied().collect();
                 visible.sort_unstable();
                 let then_block = builder.create_block();
@@ -124,45 +136,130 @@ fn lower_statements(
                 builder.switch_to_block(then_block);
                 builder.seal_block(then_block);
                 let mut then_values = values.clone();
-                lower_statements(builder, then_body, &mut then_values)?;
-                let then_args: Vec<_> = visible.iter().map(|binding| {
-                    BlockArg::Value(then_values.get(binding).expect("visible binding retained").value)
-                }).collect();
-                builder.ins().jump(merge_block, &then_args);
+                let then_reachable = lower_statements(builder, then_body, &mut then_values, loops)?;
+                if then_reachable {
+                    let args = block_arguments(&then_values, &visible)?;
+                    builder.ins().jump(merge_block, &args);
+                }
 
                 builder.switch_to_block(else_block);
                 builder.seal_block(else_block);
                 let mut else_values = values.clone();
-                lower_statements(builder, else_body, &mut else_values)?;
-                let else_args: Vec<_> = visible.iter().map(|binding| {
-                    BlockArg::Value(else_values.get(binding).expect("visible binding retained").value)
-                }).collect();
-                builder.ins().jump(merge_block, &else_args);
+                let else_reachable = lower_statements(builder, else_body, &mut else_values, loops)?;
+                if else_reachable {
+                    let args = block_arguments(&else_values, &visible)?;
+                    builder.ins().jump(merge_block, &args);
+                }
 
                 builder.switch_to_block(merge_block);
                 builder.seal_block(merge_block);
-                for (binding, parameter) in merge_params {
+                if !then_reachable && !else_reachable {
+                    builder.ins().trap(TrapCode::UnreachableCodeReached);
+                    reachable = false;
+                } else {
+                    let incoming = if then_reachable { &then_values } else { &else_values };
+                    for (binding, parameter) in merge_params {
+                        let ty = incoming[&binding].ty;
+                        values.insert(binding, TypedValue { value: parameter, ty });
+                    }
+                    // If only one arm reaches the merge, its values are the sole
+                    // incoming edge. The block parameters preserve SSA uniformly.
+                }
+            }
+            StmtKind::While { condition, body, .. } => {
+                let mut carried: Vec<_> = values.keys().copied().collect();
+                carried.sort_unstable();
+                let header = builder.create_block();
+                let body_block = builder.create_block();
+                let exit = builder.create_block();
+
+                let header_params: Vec<_> = carried.iter().map(|binding| {
+                    let ty = match values[binding].ty {
+                        ValueType::Number => types::F64,
+                        ValueType::Bool => types::I8,
+                    };
+                    (*binding, builder.append_block_param(header, ty))
+                }).collect();
+                let exit_params: Vec<_> = carried.iter().map(|binding| {
+                    let ty = match values[binding].ty {
+                        ValueType::Number => types::F64,
+                        ValueType::Bool => types::I8,
+                    };
+                    (*binding, builder.append_block_param(exit, ty))
+                }).collect();
+
+                let initial_args = block_arguments(values, &carried)?;
+                builder.ins().jump(header, &initial_args);
+                builder.switch_to_block(header);
+                let mut header_values = values.clone();
+                for (binding, parameter) in &header_params {
+                    let ty = header_values[binding].ty;
+                    header_values.insert(*binding, TypedValue { value: *parameter, ty });
+                }
+                let test = lower_expression(builder, condition, &header_values)?;
+                if test.ty != ValueType::Bool {
+                    return Err("La condición de while debe ser bool".into());
+                }
+                let condition_bit = builder.ins().icmp_imm(IntCC::NotEqual, test.value, 0);
+                let exit_args = block_arguments(&header_values, &carried)?;
+                builder.ins().brif(condition_bit, body_block, &[], exit, &exit_args);
+
+                builder.switch_to_block(body_block);
+                builder.seal_block(body_block);
+                loops.push(LoopBlocks { header, exit, carried: carried.clone() });
+                let mut body_values = header_values.clone();
+                let body_reachable = lower_statements(builder, body, &mut body_values, loops)?;
+                loops.pop();
+                if body_reachable {
+                    let backedge_args = block_arguments(&body_values, &carried)?;
+                    builder.ins().jump(header, &backedge_args);
+                }
+
+                builder.seal_block(header);
+                builder.seal_block(exit);
+                builder.switch_to_block(exit);
+                for (binding, parameter) in exit_params {
                     let ty = values[&binding].ty;
                     values.insert(binding, TypedValue { value: parameter, ty });
                 }
+                // Locals introduced inside the loop are not visible after it.
             }
-            other => return Err(format!("Sentencia HIR no soportada por el lowering de control Cranelift: {:?}", other)),
+            StmtKind::Break => {
+                let context = loops.last().cloned()
+                    .ok_or_else(|| "break fuera de un bucle en lowering Cranelift".to_string())?;
+                let args = block_arguments(values, &context.carried)?;
+                builder.ins().jump(context.exit, &args);
+                reachable = false;
+            }
+            StmtKind::Continue => {
+                let context = loops.last().cloned()
+                    .ok_or_else(|| "continue fuera de un bucle en lowering Cranelift".to_string())?;
+                let args = block_arguments(values, &context.carried)?;
+                builder.ins().jump(context.header, &args);
+                reachable = false;
+            }
+            StmtKind::Return(expression) => {
+                let value = lower_expression(builder, expression, values)?;
+                if value.ty != ValueType::Number {
+                    return Err("El retorno del objeto Cranelift debe ser number".into());
+                }
+                builder.ins().return_(&[value.value]);
+                reachable = false;
+            }
+            other => return Err(format!("Sentencia HIR no soportada por Cranelift: {:?}", other)),
         }
     }
-    Ok(())
+    Ok(reachable)
 }
 
-/// Emit an object exporting hl_entry() -> f64 from HIR statements.
-/// Supports let/assign/block/if-else and a final numeric return.
-pub fn emit_if_else_object(statements: &[crate::hir::Statement], output: &Path) -> Result<(), String> {
-    use crate::hir::StmtKind;
-
+/// Emit an object exporting hl_entry() -> f64 from an existing HIR statement list.
+pub fn emit_control_flow_object(statements: &[crate::hir::Statement], output: &Path) -> Result<(), String> {
     let mut flags_builder = settings::builder();
     flags_builder.set("is_pic", "true").map_err(|error| error.to_string())?;
     let flags = settings::Flags::new(flags_builder);
     let isa = cranelift_native::builder().map_err(|error| error.to_string())?
         .finish(flags).map_err(|error| error.to_string())?;
-    let object_builder = ObjectBuilder::new(isa, b"hacklang-if-else", default_libcall_names())
+    let object_builder = ObjectBuilder::new(isa, b"hacklang-control-flow", default_libcall_names())
         .map_err(|error| error.to_string())?;
     let mut module = ObjectModule::new(object_builder);
     let mut signature = module.make_signature();
@@ -179,23 +276,12 @@ pub fn emit_if_else_object(statements: &[crate::hir::Statement], output: &Path) 
         builder.switch_to_block(entry);
         builder.seal_block(entry);
         let mut values = Values::new();
-        let mut return_value = None;
-        for (index, statement) in statements.iter().enumerate() {
-            if let StmtKind::Return(expression) = &statement.kind {
-                if index + 1 != statements.len() {
-                    return Err("return debe ser la última sentencia del subconjunto Cranelift".into());
-                }
-                let value = lower_expression(&mut builder, expression, &values)?;
-                if value.ty != ValueType::Number {
-                    return Err("El retorno del objeto Cranelift debe ser number".into());
-                }
-                return_value = Some(value.value);
-                break;
-            }
-            lower_statements(&mut builder, std::slice::from_ref(statement), &mut values)?;
+        let mut loops = Vec::new();
+        let reachable = lower_statements(&mut builder, statements, &mut values, &mut loops)?;
+        if reachable {
+            let zero = builder.ins().f64const(0.0);
+            builder.ins().return_(&[zero]);
         }
-        let result = return_value.unwrap_or_else(|| builder.ins().f64const(0.0));
-        builder.ins().return_(&[result]);
         builder.finalize(target);
     }
     module.define_function(function, &mut context).map_err(|error| error.to_string())?;
@@ -206,46 +292,139 @@ pub fn emit_if_else_object(statements: &[crate::hir::Statement], output: &Path) 
 
 #[cfg(test)]
 mod tests {
-    use super::emit_if_else_object;
-    use crate::hir::{BindingId, BinaryOp, ExprId, ExprKind, Expression, Statement, StmtId, StmtKind};
+    use super::emit_control_flow_object;
+    use crate::hir::{BindingId, BinaryOp, ExprId, ExprKind, Expression, ScopeId, Statement, StmtId, StmtKind};
 
     fn number(id: u32, n: f64) -> Expression { Expression { id: ExprId(id), kind: ExprKind::Number(n) } }
     fn read(id: u32, binding: u32) -> Expression { Expression { id: ExprId(id), kind: ExprKind::Read(BindingId(binding)) } }
     fn binary(id: u32, op: BinaryOp, left: Expression, right: Expression) -> Expression {
         Expression { id: ExprId(id), kind: ExprKind::Binary { op, left: Box::new(left), right: Box::new(right) } }
     }
+    fn statement(id: u32, kind: StmtKind) -> Statement { Statement { id: StmtId(id), kind } }
 
-    #[test]
-    fn lowers_if_else_with_ssa_binding_merge_to_elf_object() {
-        let statements = vec![
-            Statement { id: StmtId(0), kind: StmtKind::Let { binding: BindingId(0), value: number(0, 1.0) } },
-            Statement { id: StmtId(1), kind: StmtKind::If {
-                condition: binary(3, BinaryOp::Less, number(1, 2.0), number(2, 3.0)),
-                then_scope: crate::hir::ScopeId(1),
-                then_body: vec![Statement { id: StmtId(2), kind: StmtKind::Assign { binding: BindingId(0), value: number(4, 10.0) } }],
-                else_scope: Some(crate::hir::ScopeId(2)),
-                else_body: vec![Statement { id: StmtId(3), kind: StmtKind::Assign { binding: BindingId(0), value: number(5, 20.0) } }],
-            }},
-            Statement { id: StmtId(4), kind: StmtKind::Return(read(6, 0)) },
-        ];
-        let path = std::env::temp_dir().join(format!("hacklang-cranelift-if-{}.o", std::process::id()));
-        let _ = std::fs::remove_file(&path);
-        emit_if_else_object(&statements, &path).expect("lower if/else with SSA merge");
-        let bytes = std::fs::read(&path).expect("read generated object");
-        assert!(!bytes.is_empty());
-        #[cfg(target_os = "linux")]
-        assert!(bytes.starts_with(b"\x7fELF"));
-        std::fs::remove_file(path).expect("remove generated object");
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn run_native(statements: &[Statement]) -> f64 {
+        use std::{ffi::{c_void, CString}, os::raw::c_char, process::Command};
+
+        #[link(name = "dl")]
+        unsafe extern "C" {
+            fn dlopen(filename: *const c_char, flags: i32) -> *mut c_void;
+            fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+            fn dlclose(handle: *mut c_void) -> i32;
+        }
+
+        let stem = format!("hacklang-cranelift-control-{}", std::process::id());
+        let object = std::env::temp_dir().join(format!("{stem}.o"));
+        let shared = std::env::temp_dir().join(format!("{stem}.so"));
+        let _ = std::fs::remove_file(&object);
+        let _ = std::fs::remove_file(&shared);
+        emit_control_flow_object(statements, &object).expect("emit control-flow object");
+        let bytes = std::fs::read(&object).expect("read generated object");
+        assert!(bytes.starts_with(b"\x7fELF"), "expected ELF object");
+        let link = Command::new("ld").arg("-shared").arg("-o").arg(&shared).arg(&object)
+            .output().expect("run system linker");
+        assert!(link.status.success(), "ld failed: {}", String::from_utf8_lossy(&link.stderr));
+        let path = CString::new(shared.to_string_lossy().as_bytes()).expect("valid path");
+        let symbol = CString::new("hl_entry").expect("valid symbol");
+        let handle = unsafe { dlopen(path.as_ptr(), 2) };
+        assert!(!handle.is_null(), "dlopen failed");
+        let address = unsafe { dlsym(handle, symbol.as_ptr()) };
+        assert!(!address.is_null(), "hl_entry symbol missing");
+        let entry: unsafe extern "C" fn() -> f64 = unsafe { std::mem::transmute(address) };
+        let result = unsafe { entry() };
+        assert_eq!(unsafe { dlclose(handle) }, 0);
+        std::fs::remove_file(object).expect("remove object");
+        std::fs::remove_file(shared).expect("remove shared object");
+        result
     }
 
     #[test]
-    fn rejects_non_boolean_if_condition() {
-        let statements = vec![Statement { id: StmtId(0), kind: StmtKind::If {
-            condition: number(0, 1.0), then_scope: crate::hir::ScopeId(1),
-            then_body: vec![], else_scope: None, else_body: vec![],
-        }}];
-        let path = std::env::temp_dir().join(format!("hacklang-cranelift-if-invalid-{}.o", std::process::id()));
-        assert!(emit_if_else_object(&statements, &path).expect_err("if condition must be bool").contains("debe ser bool"));
+    fn lowers_if_else_and_executes_selected_branch_natively() {
+        let statements = vec![
+            statement(0, StmtKind::Let { binding: BindingId(0), value: number(0, 1.0) }),
+            statement(1, StmtKind::If {
+                condition: binary(3, BinaryOp::Less, number(1, 2.0), number(2, 3.0)),
+                then_scope: ScopeId(1),
+                then_body: vec![statement(2, StmtKind::Assign { binding: BindingId(0), value: number(4, 10.0) })],
+                else_scope: Some(ScopeId(2)),
+                else_body: vec![statement(3, StmtKind::Assign { binding: BindingId(0), value: number(5, 20.0) })],
+            }),
+            statement(4, StmtKind::Return(read(6, 0))),
+        ];
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        assert_eq!(run_native(&statements), 10.0);
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        {
+            let path = std::env::temp_dir().join("hacklang-cranelift-if-portable.o");
+            emit_control_flow_object(&statements, &path).expect("emit if/else object");
+            assert!(!std::fs::read(&path).expect("read object").is_empty());
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[test]
+    fn lowers_while_break_continue_and_nested_if_natively() {
+        let add = |id, left, right| binary(id, BinaryOp::Add, left, right);
+        let less = |id, left, right| binary(id, BinaryOp::Less, left, right);
+        let equal = |id, left, right| binary(id, BinaryOp::Equal, left, right);
+        let statements = vec![
+            statement(0, StmtKind::Let { binding: BindingId(0), value: number(0, 0.0) }), // i
+            statement(1, StmtKind::Let { binding: BindingId(1), value: number(1, 0.0) }), // sum
+            statement(2, StmtKind::While {
+                scope: ScopeId(1),
+                condition: less(4, read(2, 0), number(3, 10.0)),
+                body: vec![
+                    statement(3, StmtKind::Assign { binding: BindingId(0), value: add(5, read(5, 0), number(6, 1.0)) }),
+                    statement(4, StmtKind::If {
+                        condition: equal(9, read(7, 0), number(8, 3.0)),
+                        then_scope: ScopeId(2),
+                        then_body: vec![statement(5, StmtKind::Continue)],
+                        else_scope: Some(ScopeId(3)),
+                        else_body: vec![],
+                    }),
+                    statement(6, StmtKind::If {
+                        condition: equal(12, read(10, 0), number(11, 7.0)),
+                        then_scope: ScopeId(4),
+                        then_body: vec![statement(7, StmtKind::Break)],
+                        else_scope: Some(ScopeId(5)),
+                        else_body: vec![],
+                    }),
+                    statement(8, StmtKind::Assign { binding: BindingId(1), value: add(15, read(13, 1), read(14, 0)) }),
+                ],
+            }),
+            statement(9, StmtKind::Return(read(16, 1))),
+        ];
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        assert_eq!(run_native(&statements), 18.0);
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        {
+            let path = std::env::temp_dir().join("hacklang-cranelift-loop-portable.o");
+            emit_control_flow_object(&statements, &path).expect("emit loop object");
+            assert!(!std::fs::read(&path).expect("read object").is_empty());
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[test]
+    fn rejects_non_boolean_if_and_while_conditions() {
+        let bad_if = vec![statement(0, StmtKind::If {
+            condition: number(0, 1.0), then_scope: ScopeId(1), then_body: vec![],
+            else_scope: None, else_body: vec![],
+        })];
+        let bad_while = vec![statement(0, StmtKind::While {
+            scope: ScopeId(1), condition: number(0, 1.0), body: vec![],
+        })];
+        let path = std::env::temp_dir().join(format!("hacklang-cranelift-invalid-{}.o", std::process::id()));
+        assert!(emit_control_flow_object(&bad_if, &path).expect_err("if requires bool").contains("if debe ser bool"));
+        assert!(emit_control_flow_object(&bad_while, &path).expect_err("while requires bool").contains("while debe ser bool"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn rejects_break_and_continue_outside_loops() {
+        let path = std::env::temp_dir().join(format!("hacklang-cranelift-outside-loop-{}.o", std::process::id()));
+        assert!(emit_control_flow_object(&[statement(0, StmtKind::Break)], &path).is_err());
+        assert!(emit_control_flow_object(&[statement(0, StmtKind::Continue)], &path).is_err());
         let _ = std::fs::remove_file(path);
     }
 }

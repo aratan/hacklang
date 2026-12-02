@@ -1,6 +1,6 @@
 # Cranelift runtime ABI
 
-Status: **Number/Bool and UTF-8 String helpers, plus an opaque execution context with step-budget and heap-budget diagnostics, are implemented in a standalone Rust shared library; a generated Cranelift object calls both scalar arithmetic and context step-budget helpers in Linux x86_64 CI.**
+Status: **Number/Bool, UTF-8 String and value-copy Array helpers, plus an opaque execution context with step-budget and heap-budget diagnostics, are implemented in a standalone Rust shared library; a generated Cranelift object calls both scalar arithmetic and context step-budget helpers in Linux x86_64 CI.**
 
 The C backend remains the product backend. The Cranelift object emitters remain isolated from `hl run` and `hl build`.
 
@@ -33,21 +33,22 @@ Implementation:
 
 Contract:
 - `#[repr(C)] HlCraneliftValue`: 16 bytes, 8-byte alignment; tag offset 0, reserved flags offset 4, payload offset 8.
-- Tags: Number = 1 (IEEE-754 f64 bits), Bool = 2 (payload exactly 0 or 1), String = 3 (one-based context-local handle). Reserved flags must be zero.
+- Tags: Number = 1 (IEEE-754 f64 bits), Bool = 2 (payload exactly 0 or 1), String = 3 and Array = 4 (one-based context-local handles). Reserved flags must be zero.
 - Status codes distinguish success, null pointers, unsupported tags, malformed values, division by zero, allocation failure, invalid limits, exhausted step budgets and undersized diagnostic buffers.
 - Division by zero returns an explicit error and leaves the output unchanged, matching the interpreter and native C backend.
 - An opaque context can be created/destroyed, consumes a configured evaluation-step budget and owns immutable UTF-8 strings through stable context-local handles. String payload bytes plus one per-handle vector descriptor are charged against the configured byte budget (allocator capacity/fragmentation overhead is not charged); diagnostic retrieval is caller-buffer based and failure-atomic.
-- Strings preserve embedded NUL bytes, reject invalid UTF-8, compare by byte content, expose Unicode-scalar length/indexing (matching Rust chars().count()/nth()) and can be copied into caller-owned buffers. Handles remain valid until context destruction; no collection or individual string reclamation is implemented.
-- Exported helpers cover context creation/destruction, step-budget accounting, diagnostic retrieval, string creation/truthiness/equality/copy/length/indexing, scalar truthiness/equality and Number add/subtract/multiply/divide.
+- Strings preserve embedded NUL bytes, reject invalid UTF-8, compare by byte content, expose Unicode-scalar length/indexing (matching Rust chars().count()/nth()) and can be copied into caller-owned buffers.
+- Arrays are heterogeneous over Number/Bool/String/Array, support creation, deep clone, length, truthiness, get, set and recursive equality. Construction, retrieval and assignment deep-clone nested arrays to preserve the interpreter's Vec<Value> copy semantics.
+- Exported helpers cover context creation/destruction, step-budget accounting, diagnostic retrieval, string creation/truthiness/equality/copy/length/indexing, array creation/deep clone/length/truthiness/get/set/recursive equality, scalar truthiness/equality and Number add/subtract/multiply/divide.
 - Context creation and string creation allocate host memory but never trigger collection; all other current helpers are non-allocating. No helper retains borrowed input pointers or requires GC roots. Output slots are written only after validation/allocation succeeds.
 - Rust compile-time assertions and tests pin layout and scalar semantics, including NaN, signed zero, malformed values and failure atomicity.
 - C static assertions independently pin the same layout. CI builds the cdylib, links a C caller against it and executes the smoke test.
 
-This ABI covers scalar Number/Bool values, context lifecycle/step diagnostics and context-owned immutable UTF-8 strings. Arrays, maps, heap roots, mutation and closure representation remain undefined. The generated Cranelift object calls the Number add helper and the context step-budget helper; the C client exercises context diagnostics.
+This ABI covers Number/Bool, context lifecycle/diagnostics, immutable UTF-8 strings and value-copy arrays. Maps, GC roots, closures and full language-level aggregate semantics remain undefined. The generated Cranelift object calls the Number add helper and the context step-budget helper; the C client exercises context diagnostics.
 
 ## Helper manifest and remaining proposals
 
-`src/cranelift_runtime.rs` is the central helper manifest. It records exact scalar, string and context signatures and marks them implemented in the standalone runtime. Managed aggregate and indexing helpers remain proposals with explicit allocation/collection and root effects.
+`src/cranelift_runtime.rs` is the central helper manifest. It records exact scalar, string and context signatures and marks them implemented in the standalone runtime. Map helpers remain proposals with explicit allocation/collection and root effects; arrays and strings are implemented without collection and use context-lifetime handles.
 
 The manifest deliberately leaves undecided:
 - representations and handles for managed values;
@@ -77,7 +78,8 @@ The manifest deliberately leaves undecided:
 - [x] Add a context byte budget for string payloads and per-handle descriptors.
 - [ ] Propagate runtime context and diagnostics through general generated HackLang functions.
 - [x] Add context-owned UTF-8 strings with byte-budget enforcement and C ABI tests.
-- [ ] Add arrays and maps with differential tests.
+- [x] Add heterogeneous value-copy arrays with nested deep clone, indexed get/set, recursive equality and byte-budget enforcement.
+- [ ] Add maps with key equality, insertion/update and differential tests.
 - [ ] Add allocation/root stress tests before implementing escaping closures.
 - [ ] Add closures and full-program lowering after runtime semantics are stable.
 

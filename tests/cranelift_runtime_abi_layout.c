@@ -109,7 +109,7 @@ int main(void) {
     if (hl_cranelift_value_equal_context(string_context, &array_value, &array_clone, &arrays_equal) != HL_RUNTIME_OK || arrays_equal != 0) return 44;
 
     const HlCraneliftMapEntry map_items[] = {
-        { string_one, { HL_VALUE_NUMBER, 0, 0x40BFA00000000000ULL } },
+        { string_one, { HL_VALUE_NUMBER, 0, 0x40BF900000000000ULL } },
         { { HL_VALUE_NUMBER, 0, 0x4000000000000000ULL }, string_one }
     };
     HlCraneliftValue map_value = { HL_VALUE_BOOL, 0, 0 };

@@ -303,6 +303,64 @@ pub extern "C" fn hl_cranelift_context_last_error(
     HL_RUNTIME_OK
 }
 
+fn string_bytes<'a>(context: &'a HlCraneliftContext, value: &HlCraneliftValue) -> Result<&'a [u8], i32> {
+    if value.tag != HL_VALUE_STRING || value.flags != 0 || value.payload == 0 { return Err(HL_RUNTIME_UNSUPPORTED_TAG); }
+    let index = usize::try_from(value.payload - 1).map_err(|_| HL_RUNTIME_MALFORMED_VALUE)?;
+    context.strings.get(index).map(Vec::as_slice).ok_or(HL_RUNTIME_MALFORMED_VALUE)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_string_new(context: *mut HlCraneliftContext, bytes: *const u8, length: usize, out_value: *mut HlCraneliftValue) -> i32 {
+    if context.is_null() || out_value.is_null() || (bytes.is_null() && length != 0) { return HL_RUNTIME_NULL_POINTER; }
+    if length > isize::MAX as usize { return HL_RUNTIME_INVALID_LIMIT; }
+    let context = unsafe { &mut *context };
+    let input = if length == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(bytes, length) } };
+    if core::str::from_utf8(input).is_err() { return HL_RUNTIME_INVALID_UTF8; }
+    let Ok(length_u64) = u64::try_from(length) else { return HL_RUNTIME_INVALID_LIMIT; };
+    if length_u64 > context.max_heap_bytes.saturating_sub(context.heap_bytes) {
+        context.set_error(HL_RUNTIME_RESOURCE_LIMIT, b"runtime string heap budget exceeded");
+        return HL_RUNTIME_RESOURCE_LIMIT;
+    }
+    if context.strings.try_reserve(1).is_err() { return HL_RUNTIME_OUT_OF_MEMORY; }
+    let mut owned = Vec::new();
+    if owned.try_reserve_exact(length).is_err() { return HL_RUNTIME_OUT_OF_MEMORY; }
+    owned.extend_from_slice(input);
+    let Some(handle) = context.strings.len().checked_add(1).and_then(|n| u64::try_from(n).ok()) else { return HL_RUNTIME_INVALID_LIMIT; };
+    context.strings.push(owned);
+    context.heap_bytes += length_u64;
+    unsafe { *out_value = HlCraneliftValue { tag: HL_VALUE_STRING, flags: 0, payload: handle }; }
+    HL_RUNTIME_OK
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_string_truthy(context: *const HlCraneliftContext, value: *const HlCraneliftValue, out_bool: *mut u8) -> i32 {
+    if context.is_null() || value.is_null() || out_bool.is_null() { return HL_RUNTIME_NULL_POINTER; }
+    let context = unsafe { &*context };
+    let value = unsafe { *value };
+    let bytes = match string_bytes(context, &value) { Ok(bytes) => bytes, Err(status) => return status };
+    unsafe { *out_bool = u8::from(!bytes.is_empty()); }
+    HL_RUNTIME_OK
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_string_equal(context: *const HlCraneliftContext, left: *const HlCraneliftValue, right: *const HlCraneliftValue, out_bool: *mut u8) -> i32 {
+    if context.is_null() || left.is_null() || right.is_null() || out_bool.is_null() { return HL_RUNTIME_NULL_POINTER; }
+    let context = unsafe { &*context };
+    let left = match string_bytes(context, unsafe { &*left }) { Ok(bytes) => bytes, Err(status) => return status };
+    let right = match string_bytes(context, unsafe { &*right }) { Ok(bytes) => bytes, Err(status) => return status };
+    unsafe { *out_bool = u8::from(left == right); }
+    HL_RUNTIME_OK
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_string_copy(context: *const HlCraneliftContext, value: *const HlCraneliftValue, out_bytes: *mut u8, capacity: usize, out_length: *mut usize) -> i32 {
+    if context.is_null() || value.is_null() || out_length.is_null() { return HL_RUNTIME_NULL_POINTER; }
+    let context = unsafe { &*context };
+    let bytes = match string_bytes(context, unsafe { &*value }) { Ok(bytes) => bytes, Err(status) => return status };
+    if out_bytes.is_null() || capacity < bytes.len() { return HL_RUNTIME_BUFFER_TOO_SMALL; }
+    unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), out_bytes, bytes.len()); *out_length = bytes.len(); }
+    HL_RUNTIME_OK
+}
 const _: () = {
     assert!(size_of::<HlCraneliftValue>() == 16);
     assert!(align_of::<HlCraneliftValue>() == 8);

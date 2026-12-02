@@ -46,7 +46,7 @@ int main(void) {
     if (hl_cranelift_context_destroy(context) != HL_RUNTIME_OK) return 18;
 
     HlCraneliftContext *string_context = NULL;
-    if (hl_cranelift_context_create(100, 128, &string_context) != HL_RUNTIME_OK || string_context == NULL) return 19;
+    if (hl_cranelift_context_create(100, 256, &string_context) != HL_RUNTIME_OK || string_context == NULL) return 19;
     const uint8_t string_bytes[] = { 'A', 0, 'B' };
     HlCraneliftValue string_one = { HL_VALUE_BOOL, 0, 0 };
     HlCraneliftValue string_two = { HL_VALUE_NUMBER, 0, 0 };
@@ -61,6 +61,24 @@ int main(void) {
     size_t copied_length = 0;
     if (hl_cranelift_string_copy(string_context, &string_one, copied_string, sizeof(copied_string), &copied_length) != HL_RUNTIME_OK) return 25;
     if (copied_length != sizeof(string_bytes) || memcmp(copied_string, string_bytes, sizeof(string_bytes)) != 0) return 26;
+
+    const uint8_t unicode_text[] = { 0xC3, 0xB1, 'A' };
+    HlCraneliftValue unicode_value = { HL_VALUE_BOOL, 0, 0 };
+    if (hl_cranelift_string_new(string_context, unicode_text, sizeof(unicode_text), &unicode_value) != HL_RUNTIME_OK) return 30;
+    size_t character_count = 0;
+    if (hl_cranelift_string_len(string_context, &unicode_value, &character_count) != HL_RUNTIME_OK || character_count != 2) return 31;
+    const HlCraneliftValue first_index = { HL_VALUE_NUMBER, 0, 0 };
+    HlCraneliftValue first_character = { HL_VALUE_BOOL, 0, 0 };
+    if (hl_cranelift_string_index(string_context, &unicode_value, &first_index, &first_character) != HL_RUNTIME_OK) return 32;
+    uint8_t first_character_bytes[4] = {0};
+    size_t first_character_length = 0;
+    if (hl_cranelift_string_copy(string_context, &first_character, first_character_bytes,
+            sizeof(first_character_bytes), &first_character_length) != HL_RUNTIME_OK) return 33;
+    if (first_character_length != 2 || memcmp(first_character_bytes, unicode_text, 2) != 0) return 34;
+    const HlCraneliftValue invalid_index = { HL_VALUE_NUMBER, 0, 0x4000000000000000ULL };
+    const HlCraneliftValue before_index = first_character;
+    if (hl_cranelift_string_index(string_context, &unicode_value, &invalid_index, &first_character) != HL_RUNTIME_OUT_OF_BOUNDS) return 35;
+    if (memcmp(&before_index, &first_character, sizeof(first_character)) != 0) return 36;
     const uint8_t invalid_utf8[] = { 0xC3, 0x28 };
     const HlCraneliftValue before_invalid = string_two;
     if (hl_cranelift_string_new(string_context, invalid_utf8, sizeof(invalid_utf8), &string_two) != HL_RUNTIME_INVALID_UTF8) return 27;

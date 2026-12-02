@@ -315,4 +315,78 @@ mod tests {
 
         std::fs::remove_file(path).expect("remove emitted object");
     }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn executes_emitted_hir_object_and_returns_42() {
+        use crate::hir::{BinaryOp, ExprId, ExprKind, Expression};
+        use std::ffi::{c_void, CString};
+        use std::os::raw::c_char;
+        use std::process::Command;
+
+        #[link(name = "dl")]
+        unsafe extern "C" {
+            fn dlopen(filename: *const c_char, flags: i32) -> *mut c_void;
+            fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+            fn dlclose(handle: *mut c_void) -> i32;
+        }
+
+        let expression = Expression {
+            id: ExprId(2),
+            kind: ExprKind::Binary {
+                op: BinaryOp::Mul,
+                left: Box::new(Expression {
+                    id: ExprId(0),
+                    kind: ExprKind::Number(6.0),
+                }),
+                right: Box::new(Expression {
+                    id: ExprId(1),
+                    kind: ExprKind::Number(7.0),
+                }),
+            },
+        };
+
+        let stem = format!("hacklang-cranelift-exec-{}", std::process::id());
+        let object = std::env::temp_dir().join(format!("{stem}.o"));
+        let shared = std::env::temp_dir().join(format!("{stem}.so"));
+        let _ = std::fs::remove_file(&object);
+        let _ = std::fs::remove_file(&shared);
+
+        emit_numeric_expression_object(&expression, &object)
+            .expect("emit Cranelift object");
+
+        let bytes = std::fs::read(&object).expect("read emitted object");
+        assert!(bytes.starts_with(b"\x7fELF"), "expected ELF object");
+
+        let link = Command::new("ld")
+            .arg("-shared")
+            .arg("-o")
+            .arg(&shared)
+            .arg(&object)
+            .output()
+            .expect("run system linker (ld), without GCC or Clang");
+        assert!(
+            link.status.success(),
+            "ld failed: {}",
+            String::from_utf8_lossy(&link.stderr)
+        );
+
+        let library_path = CString::new(shared.to_string_lossy().as_bytes())
+            .expect("library path contains no NUL");
+        let symbol = CString::new("hl_entry").expect("static symbol");
+        let handle = unsafe { dlopen(library_path.as_ptr(), 2) };
+        assert!(!handle.is_null(), "dlopen failed for generated shared object");
+
+        let address = unsafe { dlsym(handle, symbol.as_ptr()) };
+        assert!(!address.is_null(), "exported symbol hl_entry not found");
+        let entry: unsafe extern "C" fn() -> f64 = unsafe { std::mem::transmute(address) };
+        let actual = unsafe { entry() };
+        assert_eq!(actual, 42.0, "generated native code returned wrong value");
+
+        let close_status = unsafe { dlclose(handle) };
+        assert_eq!(close_status, 0, "dlclose failed");
+        std::fs::remove_file(object).expect("remove object");
+        std::fs::remove_file(shared).expect("remove shared object");
+    }
+
 }

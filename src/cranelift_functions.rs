@@ -10,7 +10,7 @@ use crate::{
     memory::{self, ActivationBindingSlot, MemoryPlan},
 };
 use crate::cranelift_typed::{TypedValue, ValueType, Values};
-use cranelift_codegen::ir::{condcodes::FloatCC, types, AbiParam, BlockArg, InstBuilder, MemFlags, StackSlotData, StackSlotKind};
+use cranelift_codegen::ir::{condcodes::FloatCC, types, AbiParam, BlockArg, InstBuilder, MemFlagsData, StackSlotData, StackSlotKind};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{default_libcall_names, Linkage, Module};
@@ -199,7 +199,7 @@ fn lower_expression_with_calls(
     match &expression.kind {
         ExprKind::Read(binding) if cell_ptrs.contains_key(binding) => {
             let pointer = cell_ptrs[binding];
-            let value = builder.ins().load(types::F64, MemFlags::from_u32(0), pointer, 0);
+            let value = builder.ins().load(types::F64, MemFlagsData::new(), pointer, 0);
             Ok(TypedValue { value, ty: ValueType::Number })
         }
         ExprKind::Call { callee, args } => {
@@ -431,7 +431,7 @@ pub fn emit_function_object(
                 if let Some(slot) = activation.cell_slots.get(binding) {
                     let stack_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
                     let pointer = builder.ins().stack_addr(pointer_type, stack_slot, 0);
-                    builder.ins().store(MemFlags::new(), value, pointer, 0);
+                    builder.ins().store(MemFlagsData::new(), value, pointer, 0);
                     let _ = slot;
                     cell_ptrs.insert(*binding, pointer);
                 } else {
@@ -461,7 +461,7 @@ pub fn emit_function_object(
                                     }
                                     let stack_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
                                     let pointer = builder.ins().stack_addr(module.target_config().pointer_type(), stack_slot, 0);
-                                    builder.ins().store(MemFlags::new(), lowered.value, pointer, 0);
+                                    builder.ins().store(MemFlagsData::new(), lowered.value, pointer, 0);
                                     cell_ptrs.insert(*binding, pointer);
                                 } else {
                                     values.insert(*binding, lowered);
@@ -476,7 +476,7 @@ pub fn emit_function_object(
                                     if lowered.ty != ValueType::Number {
                                         return Err("Las celdas compartidas Cranelift de esta fase requieren number".into());
                                     }
-                                    builder.ins().store(MemFlags::new(), lowered.value, pointer, 0);
+                                    builder.ins().store(MemFlagsData::new(), lowered.value, pointer, 0);
                                 } else {
                                     let previous = values.get(binding).ok_or_else(|| format!("Binding {} no inicializado", binding.0))?;
                                     if previous.ty != lowered.ty { return Err("Cambio de tipo en asignación Cranelift".into()); }

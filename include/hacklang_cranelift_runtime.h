@@ -11,7 +11,8 @@ extern "C" {
 enum {
     HL_VALUE_NUMBER = 1,
     HL_VALUE_BOOL = 2,
-    HL_VALUE_STRING = 3
+    HL_VALUE_STRING = 3,
+    HL_VALUE_ARRAY = 4
 };
 
 enum {
@@ -50,6 +51,40 @@ int32_t hl_cranelift_context_last_error(
     size_t capacity,
     size_t *out_length,
     int32_t *out_error_code
+);
+
+int32_t hl_cranelift_array_new(
+    HlCraneliftContext *context,
+    const HlCraneliftValue *items,
+    size_t length,
+    HlCraneliftValue *out_array
+);
+int32_t hl_cranelift_array_clone(
+    HlCraneliftContext *context,
+    const HlCraneliftValue *array,
+    HlCraneliftValue *out_array
+);
+int32_t hl_cranelift_array_len(
+    const HlCraneliftContext *context,
+    const HlCraneliftValue *array,
+    size_t *out_length
+);
+int32_t hl_cranelift_array_truthy(
+    const HlCraneliftContext *context,
+    const HlCraneliftValue *array,
+    uint8_t *out_bool
+);
+int32_t hl_cranelift_array_get(
+    HlCraneliftContext *context,
+    const HlCraneliftValue *array,
+    const HlCraneliftValue *index,
+    HlCraneliftValue *out_value
+);
+int32_t hl_cranelift_array_set(
+    HlCraneliftContext *context,
+    const HlCraneliftValue *array,
+    const HlCraneliftValue *index,
+    const HlCraneliftValue *value
 );
 
 int32_t hl_cranelift_string_new(

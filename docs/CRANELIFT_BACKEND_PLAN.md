@@ -25,8 +25,8 @@ Cranelift soporta x86-64, AArch64, s390x y riscv64. La primera implementación s
 - Test de secuencia `let a=6; let b=a+7; a=b*2; return a;`: comprueba emisión de objeto ELF en Linux.
 - Test de ejecución real (Linux x86-64): genera `hl_entry()` para `6 * 7`, enlaza el objeto con `ld -shared`, comprueba el símbolo con `dlsym` y ejecuta la función mediante `dlopen`; el retorno verificado es `42.0`. No invoca GCC ni Clang.
 - No se soportan aún comparaciones, bool, if/while, funciones, llamadas, impresión ni I/O. Tampoco se compila un `hir::Program` completo ni está conectado a `hl build`.
-- CI del primer port limpio (#1558): compilación, tests, ejemplos y comparación de backends pasaron; release CLI y `cargo install` se estaban verificando al actualizar este documento.
-- CI del test de ejecución (#1559): type-check, build y tests unitarios pasaron; pruebas restantes en curso.
+- CI #1559: ejecución real de `hl_entry()` en Linux x86-64 pasó.
+- CI #1567 sobre el HEAD actual con `Cargo.lock`: type-check, build, tests unitarios, ejemplos `.hl`, comparación intérprete/backend nativo, release CLI y `cargo install` pasaron.
 
 ## Fases
 

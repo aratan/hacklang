@@ -633,7 +633,7 @@ mod tests {
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         assert_eq!(
             run_function(
-                "let factory = |x| { let add = |y| { x = x + y; return x; }; return add(1) + add(2); };",
+                "let factory = |x| (let add = |y| (x = x + y; return x;); return add(1) + add(2););",
                 0,
                 10.0,
             ),

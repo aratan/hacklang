@@ -1337,6 +1337,73 @@ mod tests {
     }
 
     #[test]
+    fn maps_preserve_order_copy_values_and_update_first_matching_key() {
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(100, 8192, &mut context), HL_RUNTIME_OK);
+        let key = HlCraneliftValue::string(0);
+        let key_bytes = b"port";
+        let mut string_key = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_string_new(context, key_bytes.as_ptr(), key_bytes.len(), &mut string_key), HL_RUNTIME_OK);
+        let entries = [
+            HlCraneliftMapEntry { key: string_key, value: HlCraneliftValue::number(8080.0) },
+            HlCraneliftMapEntry { key: string_key, value: HlCraneliftValue::number(8081.0) },
+        ];
+        let mut map = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_map_new(context, entries.as_ptr(), entries.len(), &mut map), HL_RUNTIME_OK);
+        let mut length = 0usize;
+        assert_eq!(hl_cranelift_map_len(context, &map, &mut length), HL_RUNTIME_OK);
+        assert_eq!(length, 2);
+
+        let mut result = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_map_get(context, &map, &string_key, &mut result), HL_RUNTIME_OK);
+        assert_eq!(result.as_number(), Some(8080.0));
+
+        let mut clone = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_map_clone(context, &map, &mut clone), HL_RUNTIME_OK);
+        let updated = HlCraneliftValue::number(9090.0);
+        assert_eq!(hl_cranelift_map_set(context, &map, &string_key, &updated), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_map_get(context, &clone, &string_key, &mut result), HL_RUNTIME_OK);
+        assert_eq!(result.as_number(), Some(8080.0));
+
+        let mut equal = 1u8;
+        assert_eq!(hl_cranelift_value_equal_context(context, &map, &clone, &mut equal), HL_RUNTIME_OK);
+        assert_eq!(equal, 0);
+
+        let missing = HlCraneliftValue::boolean(true);
+        let before = result;
+        assert_eq!(hl_cranelift_map_get(context, &map, &missing, &mut result), HL_RUNTIME_KEY_NOT_FOUND);
+        assert_eq!(result, before);
+        assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
+        let _ = key;
+    }
+
+    #[test]
+    fn map_values_deep_clone_nested_arrays() {
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(100, 8192, &mut context), HL_RUNTIME_OK);
+        let one = HlCraneliftValue::number(1.0);
+        let mut array = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_array_new(context, &one, 1, &mut array), HL_RUNTIME_OK);
+        let entry = HlCraneliftMapEntry {
+            key: HlCraneliftValue::boolean(true),
+            value: array,
+        };
+        let mut map = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_map_new(context, &entry, 1, &mut map), HL_RUNTIME_OK);
+        let mut extracted = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_map_get(context, &map, &entry.key, &mut extracted), HL_RUNTIME_OK);
+        let zero = HlCraneliftValue::number(0.0);
+        let ninety_nine = HlCraneliftValue::number(99.0);
+        assert_eq!(hl_cranelift_array_set(context, &extracted, &zero, &ninety_nine), HL_RUNTIME_OK);
+        let mut original = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_map_get(context, &map, &entry.key, &mut original), HL_RUNTIME_OK);
+        let mut original_first = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_array_get(context, &original, &zero, &mut original_first), HL_RUNTIME_OK);
+        assert_eq!(original_first.as_number(), Some(1.0));
+        assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
+    }
+
+    #[test]
     fn null_pointers_are_reported_without_mutation() {
         let mut output = 55;
         assert_eq!(hl_cranelift_value_truthy(core::ptr::null(), &mut output), HL_RUNTIME_NULL_POINTER);

@@ -4,7 +4,7 @@
 use std::{collections::HashMap, path::Path};
 
 use cranelift_codegen::ir::{
-    condcodes::{FloatCC, IntCC}, types, AbiParam, Block, BlockArg, InstBuilder, TrapCode,
+    condcodes::{FloatCC, IntCC}, types, AbiParam, Block, BlockArg, InstBuilder,
 };
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
@@ -122,48 +122,50 @@ fn lower_statements(
                 visible.sort_unstable();
                 let then_block = builder.create_block();
                 let else_block = builder.create_block();
-                let merge_block = builder.create_block();
-                let merge_params: Vec<_> = visible.iter().map(|binding| {
-                    let ty = match values[binding].ty {
-                        ValueType::Number => types::F64,
-                        ValueType::Bool => types::I8,
-                    };
-                    (*binding, builder.append_block_param(merge_block, ty))
-                }).collect();
-                let condition_bit = builder.ins().icmp_imm(IntCC::NotEqual, condition.value, 0);
                 builder.ins().brif(condition_bit, then_block, &[], else_block, &[]);
 
                 builder.switch_to_block(then_block);
                 builder.seal_block(then_block);
                 let mut then_values = values.clone();
                 let then_reachable = lower_statements(builder, then_body, &mut then_values, loops)?;
-                if then_reachable {
-                    let args = block_arguments(&then_values, &visible)?;
-                    builder.ins().jump(merge_block, &args);
-                }
+                let then_end = if then_reachable { builder.current_block() } else { None };
 
                 builder.switch_to_block(else_block);
                 builder.seal_block(else_block);
                 let mut else_values = values.clone();
                 let else_reachable = lower_statements(builder, else_body, &mut else_values, loops)?;
-                if else_reachable {
-                    let args = block_arguments(&else_values, &visible)?;
-                    builder.ins().jump(merge_block, &args);
-                }
+                let else_end = if else_reachable { builder.current_block() } else { None };
 
-                builder.switch_to_block(merge_block);
-                builder.seal_block(merge_block);
                 if !then_reachable && !else_reachable {
-                    builder.ins().trap(TrapCode::UnreachableCodeReached);
                     reachable = false;
                 } else {
+                    let merge_block = builder.create_block();
+                    let merge_params: Vec<_> = visible.iter().map(|binding| {
+                        let ty = match values[binding].ty {
+                            ValueType::Number => types::F64,
+                            ValueType::Bool => types::I8,
+                        };
+                        (*binding, builder.append_block_param(merge_block, ty))
+                    }).collect();
+
+                    if let Some(end_block) = then_end {
+                        let args = block_arguments(&then_values, &visible)?;
+                        builder.switch_to_block(end_block);
+                        builder.ins().jump(merge_block, &args);
+                    }
+                    if let Some(end_block) = else_end {
+                        let args = block_arguments(&else_values, &visible)?;
+                        builder.switch_to_block(end_block);
+                        builder.ins().jump(merge_block, &args);
+                    }
+
+                    builder.switch_to_block(merge_block);
+                    builder.seal_block(merge_block);
                     let incoming = if then_reachable { &then_values } else { &else_values };
                     for (binding, parameter) in merge_params {
                         let ty = incoming[&binding].ty;
                         values.insert(binding, TypedValue { value: parameter, ty });
                     }
-                    // If only one arm reaches the merge, its values are the sole
-                    // incoming edge. The block parameters preserve SSA uniformly.
                 }
             }
             StmtKind::While { condition, body, .. } => {
@@ -200,7 +202,7 @@ fn lower_statements(
                 if test.ty != ValueType::Bool {
                     return Err("La condición de while debe ser bool".into());
                 }
-                let condition_bit = builder.ins().icmp_imm(IntCC::NotEqual, test.value, 0);
+                let condition_bit = builder.ins().icmp_imm_u(IntCC::NotEqual, test.value, 0);
                 let exit_args = block_arguments(&header_values, &carried)?;
                 builder.ins().brif(condition_bit, body_block, &[], exit, &exit_args);
 

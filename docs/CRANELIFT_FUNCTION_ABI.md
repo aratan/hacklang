@@ -1,162 +1,167 @@
 # Cranelift function ABI — design contract
 
-Status: **proposed design; not implemented and not yet a compatibility promise**.
+Status: **architecture proposal; not implemented, not validated as a runtime layout, and not a compatibility promise**.
 
-This document defines the boundary required before Cranelift lowers HackLang functions. It is deliberately separate from the C backend ABI. The C backend remains the product backend; Cranelift remains isolated until whole-program lowering, runtime support, linking and differential validation are complete.
+This document is a gate before Cranelift lowers HackLang functions. It is separate from the C backend ABI. The C backend remains the product backend; Cranelift remains isolated until whole-program lowering, runtime support, linking and differential validation are complete.
 
-## 1. Constraints inherited from HackLang
+## 1. Verified HIR and analysis facts
 
-The HIR is authoritative for function identity and call semantics:
+The current `src/hir.rs` defines:
 
-- `FunctionId` is the stable identity of a function in one lowered program.
-- Parameters and ordinary bindings share the `BindingId` space.
-- Each function has an ordered parameter list, a body, a lexical parent and ordered capture metadata.
-- Captures refer to resolved binding identities and record read/write access.
-- Calls may be direct or dynamic. Recursive and mutually recursive functions are valid.
-- Closures capture shared mutable environment cells, not snapshots.
-- A returned closure must keep its captured cells and parent environments alive.
-- Closures may be nested in arrays/maps; cycles are possible and must remain compatible with the existing tracing-GC semantics.
+- `Program` with module statements, scopes, bindings, functions and `capture_storage`.
+- `Function` with `FunctionId`, optional lexical parent, scope, ordered `params: Vec<BindingId>`, `FunctionBody` and ordered captures.
+- `FunctionBody` with either an optional expression, statements, and an `implicit_zero_return` flag.
+- `Capture` with a `BindingId` and read/write facts.
+- `ExprKind::Closure(FunctionId)` and `ExprKind::Call { callee, args }`.
 
-The implementation must consume the existing HIR and memory/capture plans. It must not create a second name resolver, capture analyser, ownership model or escape analysis.
+The current `src/capture.rs` defines a logical `CaptureStoragePlan`. Captured bindings are classified as module cells or activation cells owned by a `FunctionId`; this plan does not allocate cells or define a physical activation layout.
 
-## 2. ABI layers
+The current `src/memory.rs` contains conservative storage, scope-stack, slot, liveness and ownership-planning metadata. These structures are analysis metadata; they are not, by themselves, a Cranelift runtime ABI or a ready-to-consume function activation layout.
+
+**Important correction:** there is currently no `FunctionActivationPlan` type in `src/hir.rs` or the inspected capture/memory modules. The earlier wording that referred to such a type was inaccurate and is superseded by this document. Do not implement against a fictional plan or infer physical parameter slots from `BindingId`.
+
+The implementation must reuse resolved HIR identities and existing capture/storage analysis. It must not create a second name resolver, capture analyser, ownership model or escape analysis.
+
+## 2. ABI layers and unresolved runtime facts
 
 Keep three layers distinct:
 
-1. **HackLang value semantics:** dynamic values and errors as defined by the interpreter and HIR.
+1. **HackLang value semantics:** values, call errors and evaluation behaviour defined by the interpreter and HIR.
 2. **Cranelift internal function ABI:** calls between generated HackLang functions in one native module.
 3. **Runtime/host ABI:** calls from generated code into runtime helpers and, later, host libraries.
 
-Do not expose Cranelift's internal calling convention as a public/plugin ABI. Do not assume the C backend's generated function names or C stack layout are reusable as the Cranelift ABI.
+The inspected HIR and analysis modules do not establish the concrete runtime layouts for an execution context, closure, activation, value, root frame or status/error object. Nor do they establish that the C runtime's private structures can safely be reused by Cranelift.
 
-## 3. Initial internal ABI proposal
+Before selecting a concrete ABI, inspect and document the actual runtime implementation and interpreter call semantics. Do not copy private C layouts or claim that proposed symbols/types already exist.
 
-Use one uniform, pointer-oriented entry signature for generated HackLang functions:
+## 3. Candidate internal entry shape (not yet selected)
+
+A uniform pointer-oriented entry point is a candidate worth evaluating:
 
 ```text
 hl_fn_<FunctionId>(
-    execution_context: *mut HlExecutionContext,
-    closure:           *mut HlClosure,
-    args:              *const HlValue,
-    argc:              usize,
-    out:               *mut HlValue
-) -> HlStatus
+    execution_context,
+    closure,
+    args,
+    argc,
+    out
+) -> status
 ```
 
-This is a logical signature, not a declaration that these Rust/C structs or symbols already exist.
+All names above are **logical placeholders**, not existing Rust/C types, symbols or declarations. The concrete pointer types, integer widths, calling convention, result representation and status semantics remain undecided.
 
-- `execution_context` identifies the active runtime/root state and the caller/activation relationship. The concrete layout must be owned by the Cranelift runtime interface, not copied from private C structs.
-- `closure` is null only for a function with no closure instance. Otherwise it identifies the closure descriptor whose capture cells are shared with sibling closures and the defining environment.
-- `args` points to arguments in source evaluation order. The caller evaluates the callee and every argument exactly once, left-to-right, before entering the callee.
-- `argc` is checked against the HIR parameter count before parameter materialization. A mismatch must produce the same error class and user-visible message as the interpreter.
-- `out` is caller-owned result storage. The callee writes exactly one result on success. A failure status must not expose an uninitialized result.
-- `HlStatus` distinguishes success from a runtime failure/trap. The initial implementation must preserve error identity/message; it must not silently convert errors into numeric zero.
+Evaluate this candidate against:
+- Cranelift's target-specific signature and call APIs;
+- the actual runtime value representation and allocation model;
+- direct and dynamic call dispatch;
+- error propagation and interpreter diagnostics;
+- root registration and collection during nested calls;
+- whether a uniform argument slice adds avoidable boxing/copying overhead.
 
-Use the target's default native calling convention for generated-to-generated calls. Runtime helper declarations must use the exact host ABI declared by the runtime interface. Keep the ABI pointer-oriented so aggregate values and return values do not depend on target-specific struct-return or large-argument rules.
+Do not freeze this signature or implement it until those questions are answered. A specialised direct-call ABI may be considered later, but it must preserve HackLang semantics and have differential tests.
 
-### Why uniform entry points first
+## 4. Parameter and activation requirements
 
-A single signature makes direct calls, dynamic calls, recursion and higher-order calls share one dispatch path. It avoids prematurely specialising functions by arity or value type, and allows the backend to validate function identity and argument count centrally. Optimised direct-call paths may be added later only if they preserve this contract and are tested against the uniform path.
+Verified facts:
+- Parameter order is represented by `Function.params`.
+- Parameter identities are `BindingId` values.
+- Binding metadata includes scope, mutability and optional `function_owner`.
+- Captured-binding storage classification is available through `Program.capture_storage`.
 
-## 4. Parameter and activation materialisation
+Not yet specified:
+- physical parameter slots or registers;
+- activation/frame layout;
+- how parameter bindings are initialised at runtime;
+- how captured parameter cells are allocated and populated;
+- stack/root-frame registration and teardown;
+- how nested calls preserve live temporaries across collection.
 
-At function entry:
+These are design tasks, not existing guarantees. Define a backend-neutral activation contract only if multiple backends need it; otherwise keep Cranelift-specific physical layout in its isolated backend. Any mapping must be explicit and tested. Recursive calls must receive independent activation-local state.
 
-1. Validate the closure/function identity and argument count.
-2. Create a fresh activation associated with the execution context. Recursive calls must never share activation-local storage.
-3. Materialise each argument according to the existing `FunctionActivationPlan` parameter destination, preserving source argument order.
-4. Parameters assigned to ordinary frame slots live in this activation.
-5. Parameters assigned to capture cells initialise or update the exact shared cell prescribed by the capture plan; do not copy them into an unrelated local slot.
-6. Install the closure's capture-cell references in the order recorded by `Function.captures`.
-7. Register activation frames and live temporary values as GC roots before any operation that can allocate or collect.
+## 5. Capture and closure requirements
 
-Do not infer parameter destinations from slot numbers or names. Consume the explicit HIR/memory-plan metadata.
+The HIR provides ordered capture metadata by `BindingId`; `CaptureStoragePlan` identifies module-owned versus function-activation-owned captured storage. The physical closure descriptor and cell representation remain undefined for Cranelift.
 
-## 5. Capture and closure representation
+Required semantic invariants to verify against the interpreter:
+- Closures capturing the same binding observe the same mutable cell.
+- Writes through one closure are visible through another closure that captures that binding.
+- A returned closure keeps all captured state alive.
+- Nested closures resolve parent captures correctly.
+- Recursive and mutually recursive closure bindings behave identically to the interpreter.
+- Values reachable through closure captures are traced/rooted according to the actual runtime's collector.
 
-A closure descriptor contains at minimum:
-
-- stable `FunctionId`;
-- ordered references to shared capture cells;
-- runtime ownership/liveness information required by the runtime.
-
-The generated function receives the closure descriptor separately from its arguments. Capture lookup is by the deterministic capture index associated with the HIR capture order. The capture cell is the canonical mutable storage location.
-
-Required invariants:
-
-- Two closures capturing the same binding observe the same cell.
-- Writes through either closure are visible to the other.
-- Returning a closure preserves its cells and all reachable parent state.
-- Self-recursive and mutually recursive closures resolve through predeclared cells.
-- Tracing must include closure captures and closures nested in arrays/maps.
-- Temporary closure values and argument values remain rooted across nested calls and collection.
-
-No raw pointer into a lexical stack/arena lane may outlive that lane. Do not replace tracing with reference counting alone.
+Do not invent a closure struct or assume capture indices are interchangeable with `BindingId`. Define and test an explicit mapping.
 
 ## 6. Return, errors and control-flow exits
 
-A function has one logical result slot and one status result.
+The HIR explicitly records expression-bodied functions and the block-body `implicit_zero_return` rule. Explicit returns are represented by `StmtKind::Return(Expression)`.
 
-- Explicit return evaluates its expression once, protects the value while unwinding, writes it to `out`, then returns success.
-- Expression-bodied functions return the expression value.
-- A block body that falls through follows the interpreter's existing implicit-zero rule.
-- Runtime errors propagate as failure status with the interpreter-compatible diagnostic.
-- Return, runtime failure and future cancellation/unwind paths release activation-local resources exactly once.
-- A returned aggregate or closure must be promoted/copied into storage whose lifetime is at least the caller's before callee activation storage is released.
+Before lowering, establish from the interpreter:
+- exact evaluation and return semantics;
+- behaviour for fallthrough;
+- runtime error representation and diagnostic parity;
+- cleanup/unwind behaviour;
+- lifetime requirements for returned dynamic values and closures.
 
-Break and continue are intra-function control-flow edges; they must never cross a function boundary. A return inside a nested block exits the current function only.
+Break and continue are intra-function control-flow edges. A return inside a nested block exits the current function only.
 
-## 7. Evaluation order and dynamic dispatch
+Do not introduce a status/result ABI that loses error identity or silently substitutes a value on failure.
 
-- Evaluate the callee first, then arguments from left to right, exactly once.
-- Protect intermediate values as roots while later arguments are evaluated.
-- Direct calls may use a statically known `FunctionId`, but must obey the same arity, status and value rules.
-- Dynamic calls validate that the callee is a function value, resolve its `FunctionId`, and dispatch through the same ABI.
-- Non-function callees and arity mismatches must match interpreter diagnostics.
-- Recursive and mutually recursive calls use independent activations and the same dispatch contract.
+## 7. Evaluation order and dispatch
+
+The HIR represents calls as a callee expression plus ordered argument expressions. The actual interpreter implementation must be inspected to confirm evaluation order and exact error behaviour before those are encoded as backend invariants.
+
+The backend must support, with interpreter parity:
+- direct calls where the callee is statically known;
+- dynamic calls through closure/function values;
+- arity mismatch and non-callable callee errors;
+- recursion and mutual recursion;
+- exactly-once evaluation of side-effecting callee/argument expressions.
+
+Do not assume an order solely from the shape of the HIR.
 
 ## 8. Runtime value and status layout
 
-The current C runtime uses a tagged `HlValue` with Number, Bool, String, Array, Map and Closure variants. That is useful semantic evidence, but its private C layout is **not** automatically the Cranelift runtime layout.
+The concrete Cranelift value/status layout is **not specified by the HIR**. Inspect the active runtime source and tests before deciding whether to reuse or wrap any existing representation.
 
-Before implementation, define a runtime-owned, target-checked representation for:
+Before implementation, record:
+- tag and payload representation;
+- string encoding, length and embedded-NUL behaviour;
+- array/map and closure handles;
+- execution context and activation ownership;
+- status/error payload and diagnostic lifetime;
+- allocation and collection effects of each runtime helper.
 
-- value tag and payload;
-- UTF-8 string pointer/length and embedded-NUL handling;
-- array/map handles;
-- closure handles;
-- execution context and activation;
-- status/error payload and diagnostic ownership.
+Prefer opaque handles at the boundary where practical. Any Rust/C shared layout needs size, alignment and field-offset assertions for every supported target. Do not pass an aggregate by value across an ABI boundary until target-specific rules are explicitly tested.
 
-Prefer opaque pointers/handles at the ABI boundary. If a concrete tagged value struct is used internally, assert its size, alignment and field offsets in Rust/C interoperability tests for every supported target. Do not pass an aggregate struct by value across the boundary.
+## 9. Runtime helper contract
 
-## 9. External/runtime calls
+Runtime helpers must be declared from one central Cranelift runtime ABI table. For each helper record symbol, calling convention, argument/result types, allocation effects, collection/root effects and failure behaviour.
 
-Runtime helpers must be declared from one central ABI table, including symbol, calling convention, parameter/result types, allocation effects, GC effects and failure behaviour.
+A helper that can allocate or collect must declare that effect so lowering can protect all live values. Do not retain pointers to caller stack temporaries beyond their valid lifetime unless the contract explicitly transfers ownership.
 
-A helper that may allocate or trigger collection must declare that effect so the lowering roots all live values across the call. Helpers must not retain pointers to caller stack temporaries beyond the call unless the contract explicitly transfers ownership.
-
-The first function-call milestone should use only the minimal runtime surface needed for activation, closure/capture access, value copying/rooting and error propagation. Strings, arrays/maps, I/O and host FFI remain separate capabilities; do not pull them into the first ABI milestone by accident.
+The first function-call milestone should use the smallest runtime surface possible. Strings, arrays/maps, I/O and host FFI remain separate capabilities.
 
 ## 10. Required validation before enabling function lowering
 
-- ABI signature and layout tests on the initial Linux x86-64 target.
+- ABI signature and layout tests on the initial supported target.
 - Direct call, dynamic call, zero-argument and multi-argument tests.
-- Too few/many arguments and non-function callee error parity.
-- Return from nested blocks and implicit-zero fallthrough.
-- Recursion and mutual recursion with independent activation frames.
-- Mutable shared captures and sibling closures.
-- Returned closures and escaping closure-containing aggregates.
-- Left-to-right side-effecting argument evaluation.
-- GC stress where a later argument allocates/collects while earlier arguments or the callee are temporary roots.
+- Too few/many arguments and non-callable callee error parity.
+- Expression-bodied return and block fallthrough parity.
+- Return from nested blocks.
+- Recursion and mutual recursion with independent activation state.
+- Mutable shared captures, nested captures and sibling closures.
+- Returned closures and closure-containing aggregates.
+- Side-effecting callee/argument evaluation order.
+- Collection stress while call temporaries are live.
 - ASan/UBSan (and leak checks where supported) for runtime integration.
-- Differential comparison against the interpreter for values and errors.
+- Differential comparison against the interpreter for values, side effects and errors.
 
-Only after these tests pass should the function subset be considered supported by the isolated Cranelift backend. This does not by itself authorise connecting Cranelift to `hl build`.
+Only after these tests pass should the supported function subset be considered implemented in the isolated Cranelift backend. This does not authorise connecting Cranelift to `hl build`.
 
 ## 11. Explicit non-goals
 
-- No changes to the existing memory model, ownership tokens, region planning or escape analysis.
+- No changes to memory, ownership, region planning or escape analysis.
 - No changes to the C backend or its runtime.
 - No new public FFI/plugin ABI.
 - No strings/collections/I/O expansion in the first function ABI milestone.
@@ -164,12 +169,12 @@ Only after these tests pass should the function subset be considered supported b
 
 ## 12. Implementation sequence
 
-1. Review this contract against the concrete HIR and runtime metadata; resolve any mismatch before code.
-2. Add ABI types and signature/layout tests in the isolated Cranelift module.
-3. Implement activation creation and parameter materialisation for numeric/boolean functions without captures.
-4. Add direct calls and return/error propagation.
-5. Add dynamic dispatch, recursion and mutual recursion.
-6. Add capture cells and escaping closures, with GC-root and sanitizer coverage.
-7. Expand value kinds/runtime helpers only as separate, tested increments.
+1. Inspect interpreter function invocation, closure creation, capture-cell lifetime, runtime values and GC roots. Record verified behaviour and source locations.
+2. Reconcile this contract with those concrete implementations; decide whether the candidate entry shape is viable.
+3. Define Cranelift ABI types and target/layout tests without connecting them to `hl build`.
+4. Implement activation/parameter mapping for numeric/boolean functions without captures.
+5. Add direct calls, return and error propagation; then dynamic calls and recursion.
+6. Add capture cells and escaping closures with collection stress and sanitizer coverage.
+7. Expand value kinds/runtime helpers as separate tested increments.
 
-The ABI document is a design gate, not evidence that any of these implementation steps are complete.
+This document is a design gate. It is not evidence that any function ABI or function lowering has been implemented.

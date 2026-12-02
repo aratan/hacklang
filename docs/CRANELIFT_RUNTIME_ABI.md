@@ -33,23 +33,23 @@ Implementation:
 
 Contract:
 - `#[repr(C)] HlCraneliftValue`: 16 bytes, 8-byte alignment; tag offset 0, reserved flags offset 4, payload offset 8.
-- Tags: Number = 1 (IEEE-754 f64 bits), Bool = 2 (payload exactly 0 or 1), String = 3 and Array = 4 (one-based context-local handles). Reserved flags must be zero.
-- Status codes distinguish success, null pointers, unsupported tags, malformed values, division by zero, allocation failure, invalid limits, exhausted step budgets and undersized diagnostic buffers.
+- Tags: Number = 1 (IEEE-754 f64 bits), Bool = 2 (payload exactly 0 or 1), String = 3, Array = 4 and Map = 5 (one-based context-local handles). Reserved flags must be zero.
+- Status codes distinguish success, null pointers, unsupported tags, malformed values, division by zero, allocation failure, invalid limits, exhausted step/heap budgets, invalid UTF-8/indices, out-of-bounds access, missing map keys and undersized diagnostic buffers.
 - Division by zero returns an explicit error and leaves the output unchanged, matching the interpreter and native C backend.
-- An opaque context can be created/destroyed, consumes a configured evaluation-step budget and owns immutable UTF-8 strings through stable context-local handles. String payload bytes plus one per-handle vector descriptor are charged against the configured byte budget (allocator capacity/fragmentation overhead is not charged); diagnostic retrieval is caller-buffer based and failure-atomic.
+- An opaque context can be created/destroyed, consumes a configured evaluation-step budget and owns strings, arrays and maps through stable context-local handles. Payload bytes and per-handle descriptors/slots are charged against the configured byte budget (allocator capacity/fragmentation overhead is not charged); diagnostic retrieval is caller-buffer based and failure-atomic.
 - Strings preserve embedded NUL bytes, reject invalid UTF-8, compare by byte content, expose Unicode-scalar length/indexing (matching Rust chars().count()/nth()) and can be copied into caller-owned buffers.
 - Arrays are heterogeneous over Number/Bool/String/Array/Map, support creation, deep clone, length, truthiness, get, set and recursive equality. Construction, retrieval and assignment deep-clone nested aggregates to preserve the interpreter's Vec<Value> copy semantics.
 - Maps preserve ordered key/value entries and duplicate keys, support creation, deep clone, length, truthiness, get, set/update and recursive equality. Lookup returns the first matching key; assignment updates the first match or appends a new pair, matching the interpreter's ordered Vec semantics.
 - Exported helpers cover context creation/destruction, step-budget accounting, diagnostic retrieval, string creation/truthiness/equality/copy/length/indexing, array creation/deep clone/length/truthiness/get/set/recursive equality, map creation/deep clone/length/truthiness/get/set/recursive equality, scalar truthiness/equality and Number add/subtract/multiply/divide.
-- Context creation and string creation allocate host memory but never trigger collection; all other current helpers are non-allocating. No helper retains borrowed input pointers or requires GC roots. Output slots are written only after validation/allocation succeeds.
-- Rust compile-time assertions and tests pin layout and scalar semantics, including NaN, signed zero, malformed values and failure atomicity.
-- C static assertions independently pin the same layout. CI builds the cdylib, links a C caller against it and executes the smoke test.
+- Context, string, array and map construction/copy/index operations may allocate host memory but never trigger collection. No helper retains borrowed input pointers or requires GC roots. Output slots are written only after validation/allocation succeeds.
+- Rust compile-time assertions and tests pin value/map-entry layout, scalar semantics, nested aggregate copy behavior, malformed values and failure atomicity.
+- C static assertions independently pin the value and map-entry layouts. CI builds the cdylib, links a C caller against it and executes the smoke test.
 
-This ABI covers Number/Bool, context lifecycle/diagnostics, immutable UTF-8 strings and value-copy arrays. GC roots, closures, function values and full language-level aggregate integration remain undefined. The generated Cranelift object calls the Number add helper and the context step-budget helper; the C client exercises context diagnostics.
+This ABI covers Number/Bool, context lifecycle/diagnostics, immutable UTF-8 strings, value-copy arrays and ordered maps. GC roots, closures, function values and full language-level aggregate integration remain undefined. The generated Cranelift object calls the Number add helper and the context step-budget helper; the C client exercises context diagnostics.
 
 ## Helper manifest and remaining proposals
 
-`src/cranelift_runtime.rs` is the central helper manifest. It records exact scalar, string and context signatures and marks them implemented in the standalone runtime. Map and array helpers allocate within the context byte budget but do not collect; their handles remain valid until context destruction.
+`src/cranelift_runtime.rs` is the central helper manifest. It records exact scalar, string, array, map and context signatures and marks them implemented in the standalone runtime. Map and array helpers allocate within the context byte budget but do not collect; their handles remain valid until context destruction.
 
 The manifest deliberately leaves undecided:
 - representations and handles for managed values;

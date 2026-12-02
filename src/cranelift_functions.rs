@@ -653,4 +653,48 @@ mod tests {
         assert!(emit_function_object(&program, &plan, &path).unwrap_err().contains("captura BindingId"));
         let _ = std::fs::remove_file(path);
     }
+
+
+    #[test]
+    fn sibling_closures_share_the_same_mutable_capture_cell() {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        assert_eq!(
+            run_function(
+                "let factory = |x| (let add = |y| (x = x + y; return x;); let read = |y| (return x + y;); return add(1) + read(2););",
+                0,
+                10.0,
+            ),
+            24.0,
+        );
+    }
+
+    #[test]
+    fn rejects_capture_from_a_non_parent_activation() {
+        let source = "let outer = |x| (let middle = |y| (let inner = |z| x + z; return inner(1);); return middle(2););";
+        let mut lexer = Lexer::new(source.to_string());
+        let tokens = lexer.tokenize().unwrap();
+        let mut parser = Parser::new(tokens);
+        let ast = parser.parse_program().unwrap();
+        let program = hir::lower(&ast).unwrap();
+        let plan = memory::plan(&program);
+        let path = std::env::temp_dir().join(format!("hacklang-cranelift-grandparent-{}.o", std::process::id()));
+        let error = emit_function_object(&program, &plan, &path).unwrap_err();
+        assert!(error.contains("fuera de su activación padre"), "{error}");
+        assert!(!path.exists(), "rejected program must not leave a partial object");
+    }
+
+    #[test]
+    fn rejects_calls_with_the_wrong_arity() {
+        let source = "let inc = |x| x + 1; let caller = |y| (return inc(););";
+        let mut lexer = Lexer::new(source.to_string());
+        let tokens = lexer.tokenize().unwrap();
+        let mut parser = Parser::new(tokens);
+        let ast = parser.parse_program().unwrap();
+        let program = hir::lower(&ast).unwrap();
+        let plan = memory::plan(&program);
+        let path = std::env::temp_dir().join(format!("hacklang-cranelift-arity-{}.o", std::process::id()));
+        let error = emit_function_object(&program, &plan, &path).unwrap_err();
+        assert!(error.contains("esperaba 1 argumentos y recibió 0"), "{error}");
+        assert!(!path.exists(), "rejected program must not leave a partial object");
+    }
 }

@@ -1,8 +1,8 @@
 # Cranelift function ABI — design contract
 
-Status: **architecture proposal; not implemented, not validated as a runtime layout, and not a compatibility promise**.
+Status: **ABI design proposal; no stable runtime ABI is selected or promised**.
 
-This document is a gate before Cranelift lowers HackLang functions. It is separate from the C backend ABI. The C backend remains the product backend; Cranelift remains isolated until whole-program lowering, runtime support, linking and differential validation are complete.
+Cranelift function lowering now reuses the shared statement/control-flow emitter through expression and binding-write callbacks. This is still experimental and must pass CI and differential tests on the exact branch head. The C backend remains the product backend. See [CRANELIFT_BACKEND_ROADMAP.md](CRANELIFT_BACKEND_ROADMAP.md) for implemented scope, limitations and replacement gates.
 
 ## 1. Verified HIR and analysis facts
 
@@ -18,7 +18,7 @@ The current `src/capture.rs` defines a logical `CaptureStoragePlan`. Captured bi
 
 The current `src/memory.rs` **does define `FunctionActivationPlan`**, nested in the broader `MemoryPlan`. It includes storage classes, captured-cell identities, deterministic cell slots, frame slots, frame-slot count, parameter destinations in source argument order (`ActivationBindingSlot::Frame` or `CaptureCell`) and ownership-token identities. `hir_native.rs::function_definition` consumes this plan when generating C functions. It is therefore a real, existing storage plan—not a fictional type—but it is analysis/codegen metadata, not itself a Cranelift runtime ABI.
 
-Correction to the previous revision: the type was absent from `hir.rs`, but present in `memory.rs`. Cranelift must inspect and consume this existing plan rather than recreate parameter mapping or infer slots from `BindingId`. The current Cranelift lowering does not yet consume it.
+Correction to the previous revision: the type was absent from `hir.rs`, but present in `memory.rs`. Cranelift must inspect and consume this existing plan rather than recreate parameter mapping or infer slots from `BindingId`. The current Cranelift function lowering validates and consumes this plan for parameter destinations and captured-cell placement.
 
 The implementation must reuse resolved HIR identities and existing capture/storage analysis. It must not create a second name resolver, capture analyser, ownership model or escape analysis.
 
@@ -182,4 +182,4 @@ Only after these tests pass should the supported function subset be considered i
 6. Add capture cells and escaping closures with collection stress and sanitizer coverage.
 7. Expand value kinds/runtime helpers as separate tested increments.
 
-This document is a design gate. It is not evidence that any function ABI or function lowering has been implemented.
+This document records ABI constraints; it is not evidence that a complete function ABI or whole-program backend exists. The implementation and validation state is tracked in `CRANELIFT_BACKEND_ROADMAP.md`.

@@ -318,7 +318,7 @@ fn string_bytes<'a>(context: &'a HlCraneliftContext, value: &HlCraneliftValue) -
 #[unsafe(no_mangle)]
 pub extern "C" fn hl_cranelift_string_new(context: *mut HlCraneliftContext, bytes: *const u8, length: usize, out_value: *mut HlCraneliftValue) -> i32 {
     if context.is_null() || out_value.is_null() || (bytes.is_null() && length != 0) { return HL_RUNTIME_NULL_POINTER; }
-    if length > (isize::MAX as usize) / size_of::<HlCraneliftValue>() { return HL_RUNTIME_INVALID_LIMIT; }
+    if length > isize::MAX as usize { return HL_RUNTIME_INVALID_LIMIT; }
     let context = unsafe { &mut *context };
     if context.error_code != HL_RUNTIME_OK { return context.error_code; }
     let input = if length == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(bytes, length) } };
@@ -503,7 +503,7 @@ pub extern "C" fn hl_cranelift_array_new(
     if context.is_null() || out_array.is_null() || (items.is_null() && length != 0) {
         return HL_RUNTIME_NULL_POINTER;
     }
-    if length > isize::MAX as usize { return HL_RUNTIME_INVALID_LIMIT; }
+    if length > (isize::MAX as usize) / size_of::<HlCraneliftValue>() { return HL_RUNTIME_INVALID_LIMIT; }
     let context = unsafe { &mut *context };
     if context.error_code != HL_RUNTIME_OK { return context.error_code; }
     let input = if length == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(items, length) } };

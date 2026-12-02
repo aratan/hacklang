@@ -444,10 +444,10 @@ pub fn emit_function_object(
             }
 
             let result = match &function.body.expression {
-                Some(expression) => lower_expression_with_calls(
+                Some(expression) => Some(lower_expression_with_calls(
                     &mut builder, expression, &values, &bindings, &returns, &local_function_refs,
                     &arities, &cell_ptrs, &function_captures
-                )?,
+                )?),
                 None => {
                     let mut reachable = true;
                     for statement in &function.body.statements {
@@ -505,60 +505,18 @@ pub fn emit_function_object(
                                 builder.ins().return_(&[result]);
                                 reachable = false;
                             }
-                            StmtKind::Block { statements, .. } => {
-                                for nested in statements {
-                                    match &nested.kind {
-                                        StmtKind::Let { binding, value } if bindings.contains_key(binding) => {}
-                                        StmtKind::Let { binding, value } => {
-                                            let lowered = lower_expression_with_calls(
-                                                &mut builder, value, &values, &bindings, &returns, &local_function_refs,
-                                                &arities, &cell_ptrs, &function_captures
-                                            )?;
-                                            if activation.cell_slots.contains_key(binding) {
-                                                let stack_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
-                                                let pointer = builder.ins().stack_addr(module.target_config().pointer_type(), stack_slot, 0);
-                                                builder.ins().store(MemFlags::new(), lowered.value, pointer, 0);
-                                                cell_ptrs.insert(*binding, pointer);
-                                            } else { values.insert(*binding, lowered); }
-                                        }
-                                        StmtKind::Assign { binding, value } => {
-                                            let lowered = lower_expression_with_calls(
-                                                &mut builder, value, &values, &bindings, &returns, &local_function_refs,
-                                                &arities, &cell_ptrs, &function_captures
-                                            )?;
-                                            if let Some(pointer) = cell_ptrs.get(binding).copied() {
-                                                builder.ins().store(MemFlags::new(), lowered.value, pointer, 0);
-                                            } else { values.insert(*binding, lowered); }
-                                        }
-                                        StmtKind::Return(expression) => {
-                                            let lowered = lower_expression_with_calls(
-                                                &mut builder, expression, &values, &bindings, &returns, &local_function_refs,
-                                                &arities, &cell_ptrs, &function_captures
-                                            )?;
-                                            let result = if lowered.ty == ValueType::Number { lowered.value } else {
-                                                let bit = builder.ins().icmp_imm(cranelift_codegen::ir::condcodes::IntCC::NotEqual, lowered.value, 0);
-                                                let yes = builder.ins().f64const(1.0); let no = builder.ins().f64const(0.0);
-                                                builder.ins().select(bit, yes, no)
-                                            };
-                                            builder.ins().return_(&[result]);
-                                            reachable = false;
-                                        }
-                                        other => return Err(format!("Sentencia anidada no soportada en closure Cranelift: {:?}", other)),
-                                    }
-                                    if !reachable { break; }
-                                }
-                            }
+                            StmtKind::Block { .. } => return Err("Bloques anidados dentro de una función Cranelift aún no están soportados".into()),
                             other => return Err(format!("Sentencia Cranelift no soportada en función con capturas: {:?}", other)),
                         }
                     }
                     if reachable {
-                        TypedValue { value: builder.ins().f64const(0.0), ty: ValueType::Number }
+                        Some(TypedValue { value: builder.ins().f64const(0.0), ty: ValueType::Number })
                     } else {
-                        // A terminal return already emitted its terminator.
-                        TypedValue { value: builder.ins().f64const(0.0), ty: ValueType::Number }
+                        None
                     }
                 }
             };
+            if let Some(result) = result {
             let result = match result.ty {
                 ValueType::Number => result.value,
                 ValueType::Bool => {
@@ -573,6 +531,7 @@ pub fn emit_function_object(
                 }
             };
             builder.ins().return_(&[result]);
+            }
             builder.finalize(target);
         }
         module.define_function(function_refs[&function.id], &mut context)

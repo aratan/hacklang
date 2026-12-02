@@ -1340,7 +1340,6 @@ mod tests {
     fn maps_preserve_order_copy_values_and_update_first_matching_key() {
         let mut context = core::ptr::null_mut();
         assert_eq!(hl_cranelift_context_create(100, 8192, &mut context), HL_RUNTIME_OK);
-        let key = HlCraneliftValue::string(0);
         let key_bytes = b"port";
         let mut string_key = HlCraneliftValue::boolean(false);
         assert_eq!(hl_cranelift_string_new(context, key_bytes.as_ptr(), key_bytes.len(), &mut string_key), HL_RUNTIME_OK);
@@ -1374,7 +1373,6 @@ mod tests {
         assert_eq!(hl_cranelift_map_get(context, &map, &missing, &mut result), HL_RUNTIME_KEY_NOT_FOUND);
         assert_eq!(result, before);
         assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
-        let _ = key;
     }
 
     #[test]

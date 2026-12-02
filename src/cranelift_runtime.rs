@@ -6,7 +6,7 @@
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HelperPhase {
-    ImplementedInProcess,
+    ImplementedInRuntime,
     Proposed,
 }
 
@@ -72,70 +72,70 @@ pub const HELPERS: &[RuntimeHelper] = &[
         signature: "i32(u64 max_eval_steps, HlCraneliftContext **out_context)",
         effects: CONTEXT_ALLOCATING,
         failure: FailureMode::StatusWithoutOutputMutation,
-        phase: HelperPhase::ImplementedInProcess,
+        phase: HelperPhase::ImplementedInRuntime,
     },
     RuntimeHelper {
         symbol: "hl_cranelift_context_destroy",
         signature: "i32(HlCraneliftContext *context)",
         effects: PURE,
         failure: FailureMode::StatusWithoutOutputMutation,
-        phase: HelperPhase::ImplementedInProcess,
+        phase: HelperPhase::ImplementedInRuntime,
     },
     RuntimeHelper {
         symbol: "hl_cranelift_context_consume_step",
         signature: "i32(HlCraneliftContext *context)",
         effects: PURE,
         failure: FailureMode::StatusWithoutOutputMutation,
-        phase: HelperPhase::ImplementedInProcess,
+        phase: HelperPhase::ImplementedInRuntime,
     },
     RuntimeHelper {
         symbol: "hl_cranelift_context_last_error",
         signature: "i32(const HlCraneliftContext *context, uint8_t *message, size_t capacity, size_t *length, int32_t *error_code)",
         effects: PURE,
         failure: FailureMode::StatusWithoutOutputMutation,
-        phase: HelperPhase::ImplementedInProcess,
+        phase: HelperPhase::ImplementedInRuntime,
     },
     RuntimeHelper {
         symbol: "hl_cranelift_value_truthy",
         signature: "i32(const HlCraneliftValue *value, uint8_t *out_bool)",
         effects: PURE,
         failure: FailureMode::StatusWithoutOutputMutation,
-        phase: HelperPhase::ImplementedInProcess,
+        phase: HelperPhase::ImplementedInRuntime,
     },
     RuntimeHelper {
         symbol: "hl_cranelift_value_equal",
         signature: "i32(const HlCraneliftValue *left, const HlCraneliftValue *right, uint8_t *out_bool)",
         effects: PURE,
         failure: FailureMode::StatusWithoutOutputMutation,
-        phase: HelperPhase::ImplementedInProcess,
+        phase: HelperPhase::ImplementedInRuntime,
     },
     RuntimeHelper {
         symbol: "hl_cranelift_number_add",
         signature: "i32(const HlCraneliftValue *left, const HlCraneliftValue *right, HlCraneliftValue *out)",
         effects: PURE,
         failure: FailureMode::StatusWithoutOutputMutation,
-        phase: HelperPhase::ImplementedInProcess,
+        phase: HelperPhase::ImplementedInRuntime,
     },
     RuntimeHelper {
         symbol: "hl_cranelift_number_sub",
         signature: "i32(const HlCraneliftValue *left, const HlCraneliftValue *right, HlCraneliftValue *out)",
         effects: PURE,
         failure: FailureMode::StatusWithoutOutputMutation,
-        phase: HelperPhase::ImplementedInProcess,
+        phase: HelperPhase::ImplementedInRuntime,
     },
     RuntimeHelper {
         symbol: "hl_cranelift_number_mul",
         signature: "i32(const HlCraneliftValue *left, const HlCraneliftValue *right, HlCraneliftValue *out)",
         effects: PURE,
         failure: FailureMode::StatusWithoutOutputMutation,
-        phase: HelperPhase::ImplementedInProcess,
+        phase: HelperPhase::ImplementedInRuntime,
     },
     RuntimeHelper {
         symbol: "hl_cranelift_number_div",
         signature: "i32(const HlCraneliftValue *left, const HlCraneliftValue *right, HlCraneliftValue *out)",
         effects: PURE,
         failure: FailureMode::StatusWithoutOutputMutation,
-        phase: HelperPhase::ImplementedInProcess,
+        phase: HelperPhase::ImplementedInRuntime,
     },
     RuntimeHelper {
         symbol: "hl_cranelift_string_new",
@@ -188,7 +188,7 @@ mod tests {
             assert!(!entry.symbol.is_empty());
             assert!(!entry.signature.is_empty());
             assert!(!HELPERS[..index].iter().any(|previous| previous.symbol == entry.symbol));
-            assert!(matches!(entry.phase, HelperPhase::ImplementedInProcess | HelperPhase::Proposed));
+            assert!(matches!(entry.phase, HelperPhase::ImplementedInRuntime | HelperPhase::Proposed));
         }
     }
 
@@ -202,13 +202,13 @@ mod tests {
         for entry in HELPERS.iter().filter(|entry| entry.effects.allocates && !entry.effects.may_collect) {
             assert_eq!(entry.effects.roots, RootEffect::None);
             assert_eq!(entry.failure, FailureMode::StatusWithoutOutputMutation);
-            assert_eq!(entry.phase, HelperPhase::ImplementedInProcess);
+            assert_eq!(entry.phase, HelperPhase::ImplementedInRuntime);
         }
     }
 
     #[test]
     fn pure_helpers_are_implemented_without_gc_or_roots() {
-        for entry in HELPERS.iter().filter(|entry| entry.phase == HelperPhase::ImplementedInProcess && !entry.effects.allocates) {
+        for entry in HELPERS.iter().filter(|entry| entry.phase == HelperPhase::ImplementedInRuntime && !entry.effects.allocates) {
             assert!(!entry.effects.allocates);
             assert!(!entry.effects.may_collect);
             assert_eq!(entry.effects.roots, RootEffect::None);
@@ -223,7 +223,7 @@ mod tests {
         assert!(!entry.effects.may_collect);
         assert_eq!(entry.effects.roots, RootEffect::None);
         assert_eq!(entry.failure, FailureMode::StatusWithoutOutputMutation);
-        assert_eq!(entry.phase, HelperPhase::ImplementedInProcess);
+        assert_eq!(entry.phase, HelperPhase::ImplementedInRuntime);
     }
 
     #[test]

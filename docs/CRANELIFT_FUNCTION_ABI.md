@@ -14,11 +14,11 @@ The current `src/hir.rs` defines:
 - `Capture` with a `BindingId` and read/write facts.
 - `ExprKind::Closure(FunctionId)` and `ExprKind::Call { callee, args }`.
 
-The current `src/capture.rs` defines a logical `CaptureStoragePlan`. Captured bindings are classified as module cells or activation cells owned by a `FunctionId`; this plan does not allocate cells or define a physical activation layout.
+The current `src/capture.rs` defines a logical `CaptureStoragePlan`. Captured bindings are classified as module cells or activation cells owned by a `FunctionId`; this plan does not allocate cells.
 
-The current `src/memory.rs` contains conservative storage, scope-stack, slot, liveness and ownership-planning metadata. These structures are analysis metadata; they are not, by themselves, a Cranelift runtime ABI or a ready-to-consume function activation layout.
+The current `src/memory.rs` **does define `FunctionActivationPlan`**, nested in the broader `MemoryPlan`. It includes storage classes, captured-cell identities, deterministic cell slots, frame slots, frame-slot count, parameter destinations in source argument order (`ActivationBindingSlot::Frame` or `CaptureCell`) and ownership-token identities. `hir_native.rs::function_definition` consumes this plan when generating C functions. It is therefore a real, existing storage plan—not a fictional type—but it is analysis/codegen metadata, not itself a Cranelift runtime ABI.
 
-**Important correction:** there is currently no `FunctionActivationPlan` type in `src/hir.rs` or the inspected capture/memory modules. The earlier wording that referred to such a type was inaccurate and is superseded by this document. Do not implement against a fictional plan or infer physical parameter slots from `BindingId`.
+Correction to the previous revision: the type was absent from `hir.rs`, but present in `memory.rs`. Cranelift must inspect and consume this existing plan rather than recreate parameter mapping or infer slots from `BindingId`. The current Cranelift lowering does not yet consume it.
 
 The implementation must reuse resolved HIR identities and existing capture/storage analysis. It must not create a second name resolver, capture analyser, ownership model or escape analysis.
 
@@ -68,15 +68,20 @@ Verified facts:
 - Binding metadata includes scope, mutability and optional `function_owner`.
 - Captured-binding storage classification is available through `Program.capture_storage`.
 
-Not yet specified:
-- physical parameter slots or registers;
-- activation/frame layout;
-- how parameter bindings are initialised at runtime;
-- how captured parameter cells are allocated and populated;
-- stack/root-frame registration and teardown;
-- how nested calls preserve live temporaries across collection.
+Already specified by `FunctionActivationPlan`:
+- per-function frame-slot mapping and frame-slot count;
+- deterministic captured-cell mapping;
+- parameter destinations in source argument order;
+- storage classes and ownership-token identities.
 
-These are design tasks, not existing guarantees. Define a backend-neutral activation contract only if multiple backends need it; otherwise keep Cranelift-specific physical layout in its isolated backend. Any mapping must be explicit and tested. Recursive calls must receive independent activation-local state.
+Still unresolved for Cranelift:
+- how its generated activation maps those planned slots to Cranelift stack slots or runtime frame storage;
+- how captured parameter cells are allocated/initialised and connected to closure capture references;
+- how the existing C runtime root-frame protocol is represented or replaced in the isolated Cranelift runtime;
+- how nested calls preserve live temporaries across collection;
+- whether any plan assumptions require backend-specific adaptation without changing the existing memory/ownership analysis.
+
+Consume the existing plan as the source of truth. Do not duplicate its analysis. Any mapping from plan entries to Cranelift values/slots must be explicit and tested. Recursive calls must receive independent activation-local state.
 
 ## 5. Capture and closure requirements
 
@@ -172,7 +177,7 @@ Only after these tests pass should the supported function subset be considered i
 1. Inspect interpreter function invocation, closure creation, capture-cell lifetime, runtime values and GC roots. Record verified behaviour and source locations.
 2. Reconcile this contract with those concrete implementations; decide whether the candidate entry shape is viable.
 3. Define Cranelift ABI types and target/layout tests without connecting them to `hl build`.
-4. Implement activation/parameter mapping for numeric/boolean functions without captures.
+4. Consume `MemoryPlan.function_activations` and implement activation/parameter mapping for numeric/boolean functions without captures.
 5. Add direct calls, return and error propagation; then dynamic calls and recursion.
 6. Add capture cells and escaping closures with collection stress and sanitizer coverage.
 7. Expand value kinds/runtime helpers as separate tested increments.

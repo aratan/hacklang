@@ -46,7 +46,7 @@ int main(void) {
     if (hl_cranelift_context_destroy(context) != HL_RUNTIME_OK) return 18;
 
     HlCraneliftContext *string_context = NULL;
-    if (hl_cranelift_context_create(100, 16, &string_context) != HL_RUNTIME_OK || string_context == NULL) return 19;
+    if (hl_cranelift_context_create(100, 128, &string_context) != HL_RUNTIME_OK || string_context == NULL) return 19;
     const uint8_t string_bytes[] = { 'A', 0, 'B' };
     HlCraneliftValue string_one = { HL_VALUE_BOOL, 0, 0 };
     HlCraneliftValue string_two = { HL_VALUE_NUMBER, 0, 0 };

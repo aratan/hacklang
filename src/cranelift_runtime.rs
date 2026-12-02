@@ -171,6 +171,20 @@ pub const HELPERS: &[RuntimeHelper] = &[
         phase: HelperPhase::ImplementedInRuntime,
     },
     RuntimeHelper {
+        symbol: "hl_cranelift_string_len",
+        signature: "i32(const HlCraneliftContext *context, const HlCraneliftValue *value, size_t *out_length)",
+        effects: PURE,
+        failure: FailureMode::StatusWithoutOutputMutation,
+        phase: HelperPhase::ImplementedInRuntime,
+    },
+    RuntimeHelper {
+        symbol: "hl_cranelift_string_index",
+        signature: "i32(HlCraneliftContext *context, const HlCraneliftValue *value, const HlCraneliftValue *index, HlCraneliftValue *out)",
+        effects: STRING_ALLOCATING,
+        failure: FailureMode::StatusWithoutOutputMutation,
+        phase: HelperPhase::ImplementedInRuntime,
+    },
+    RuntimeHelper {
         symbol: "hl_cranelift_array_new",
         signature: "i32(void *context, const void *items, size_t length, void *out_value)",
         effects: ALLOCATING,

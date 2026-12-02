@@ -319,7 +319,11 @@ pub extern "C" fn hl_cranelift_string_new(context: *mut HlCraneliftContext, byte
     let input = if length == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(bytes, length) } };
     if core::str::from_utf8(input).is_err() { return HL_RUNTIME_INVALID_UTF8; }
     let Ok(length_u64) = u64::try_from(length) else { return HL_RUNTIME_INVALID_LIMIT; };
-    if length_u64 > context.max_heap_bytes.saturating_sub(context.heap_bytes) {
+    let descriptor_bytes = size_of::<Vec<u8>>() as u64;
+    let Some(charge) = length_u64.checked_add(descriptor_bytes) else {
+        return HL_RUNTIME_INVALID_LIMIT;
+    };
+    if charge > context.max_heap_bytes.saturating_sub(context.heap_bytes) {
         context.set_error(HL_RUNTIME_RESOURCE_LIMIT, b"runtime string heap budget exceeded");
         return HL_RUNTIME_RESOURCE_LIMIT;
     }
@@ -329,7 +333,7 @@ pub extern "C" fn hl_cranelift_string_new(context: *mut HlCraneliftContext, byte
     owned.extend_from_slice(input);
     let Some(handle) = context.strings.len().checked_add(1).and_then(|n| u64::try_from(n).ok()) else { return HL_RUNTIME_INVALID_LIMIT; };
     context.strings.push(owned);
-    context.heap_bytes += length_u64;
+    context.heap_bytes += charge;
     unsafe { *out_value = HlCraneliftValue { tag: HL_VALUE_STRING, flags: 0, payload: handle }; }
     HL_RUNTIME_OK
 }
@@ -507,7 +511,7 @@ mod tests {
     #[test]
     fn strings_preserve_embedded_nul_and_have_value_semantics() {
         let mut context = core::ptr::null_mut();
-        assert_eq!(hl_cranelift_context_create(100, 64, &mut context), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_context_create(100, 128, &mut context), HL_RUNTIME_OK);
         let source = [b'A', 0, b'B'];
         let mut first = HlCraneliftValue::boolean(false);
         let mut second = HlCraneliftValue::number(99.0);
@@ -540,7 +544,7 @@ mod tests {
     #[test]
     fn strings_reject_invalid_utf8_and_enforce_heap_budget_atomically() {
         let mut context = core::ptr::null_mut();
-        assert_eq!(hl_cranelift_context_create(100, 3, &mut context), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_context_create(100, (size_of::<Vec<u8>>() as u64) + 3, &mut context), HL_RUNTIME_OK);
         let valid = [b'a', b'b', b'c'];
         let mut output = HlCraneliftValue::number(77.0);
         assert_eq!(hl_cranelift_string_new(context, valid.as_ptr(), valid.len(), &mut output), HL_RUNTIME_OK);
@@ -559,7 +563,7 @@ mod tests {
     #[test]
     fn string_copy_small_buffer_preserves_outputs() {
         let mut context = core::ptr::null_mut();
-        assert_eq!(hl_cranelift_context_create(10, 8, &mut context), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_context_create(10, 64, &mut context), HL_RUNTIME_OK);
         let source = b"abc";
         let mut value = HlCraneliftValue::boolean(false);
         assert_eq!(hl_cranelift_string_new(context, source.as_ptr(), source.len(), &mut value), HL_RUNTIME_OK);

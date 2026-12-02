@@ -296,6 +296,8 @@ pub fn emit_control_flow_object(statements: &[crate::hir::Statement], output: &P
 #[cfg(test)]
 mod tests {
     use super::emit_control_flow_object;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT_TEST_FILE: AtomicUsize = AtomicUsize::new(0);
     use crate::hir::{BindingId, BinaryOp, ExprId, ExprKind, Expression, ScopeId, Statement, StmtId, StmtKind};
 
     fn number(id: u32, n: f64) -> Expression { Expression { id: ExprId(id), kind: ExprKind::Number(n) } }
@@ -316,7 +318,8 @@ mod tests {
             fn dlclose(handle: *mut c_void) -> i32;
         }
 
-        let stem = format!("hacklang-cranelift-control-{}", std::process::id());
+        let sequence = NEXT_TEST_FILE.fetch_add(1, Ordering::Relaxed);
+        let stem = format!("hacklang-cranelift-control-{}-{sequence}", std::process::id());
         let object = std::env::temp_dir().join(format!("{stem}.o"));
         let shared = std::env::temp_dir().join(format!("{stem}.so"));
         let _ = std::fs::remove_file(&object);

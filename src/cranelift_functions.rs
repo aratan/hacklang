@@ -400,6 +400,41 @@ mod tests {
 
     static NEXT: AtomicUsize = AtomicUsize::new(0);
 
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn run_function(source: &str, function_id: u32, argument: f64) -> f64 {
+        use std::{ffi::{c_void, CString}, os::unix::ffi::OsStrExt, process::Command};
+
+        let object = compile(source);
+        let shared = object.with_extension("so");
+        let link = Command::new("cc")
+            .args(["-shared", "-o"])
+            .arg(&shared)
+            .arg(&object)
+            .output()
+            .expect("invoke system linker for Cranelift object");
+        assert!(link.status.success(), "link failed: {}", String::from_utf8_lossy(&link.stderr));
+
+        #[link(name = "dl")]
+        unsafe extern "C" {
+            fn dlopen(filename: *const i8, flags: i32) -> *mut c_void;
+            fn dlsym(handle: *mut c_void, symbol: *const i8) -> *mut c_void;
+            fn dlclose(handle: *mut c_void) -> i32;
+        }
+
+        let filename = CString::new(shared.as_os_str().as_bytes()).unwrap();
+        let symbol = CString::new(format!("hl_fn_{function_id}")).unwrap();
+        let handle = unsafe { dlopen(filename.as_ptr(), 2) };
+        assert!(!handle.is_null(), "dlopen failed for Cranelift function object");
+        let address = unsafe { dlsym(handle, symbol.as_ptr()) };
+        assert!(!address.is_null(), "missing exported function symbol");
+        let function: extern "C" fn(f64) -> f64 = unsafe { std::mem::transmute(address) };
+        let result = function(argument);
+        unsafe { dlclose(handle); }
+        let _ = std::fs::remove_file(shared);
+        let _ = std::fs::remove_file(object);
+        result
+    }
+
     fn compile(source: &str) -> PathBuf {
         let mut lexer = Lexer::new(source.to_string());
         let tokens = lexer.tokenize().unwrap();
@@ -416,21 +451,31 @@ mod tests {
     }
 
     #[test]
-    fn emits_numeric_and_boolean_functions_using_activation_plans() {
-        let path = compile("let inc = |x| x + 1; let positive = |x| x > 0;");
-        let bytes = std::fs::read(&path).expect("read object");
-        assert!(!bytes.is_empty());
-        #[cfg(target_os = "linux")]
-        assert!(bytes.starts_with(b"\x7fELF"));
-        std::fs::remove_file(path).unwrap();
+    fn executes_numeric_function_with_an_independent_activation() {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        assert_eq!(run_function("let inc = |x| x + 1;", 0, 41.0), 42.0);
     }
 
     #[test]
-    fn emits_recursive_function_calls() {
-        let path = compile("let factorial = |n| n < 2 ? 1 : n * factorial(n - 1);");
-        let bytes = std::fs::read(&path).expect("read object");
-        assert!(!bytes.is_empty());
-        std::fs::remove_file(path).unwrap();
+    fn executes_boolean_function_and_direct_call() {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        assert_eq!(
+            run_function(
+                "let positive = |x| x > 0; let choose = |x| positive(x) ? x : 0 - x;",
+                1,
+                -5.0,
+            ),
+            5.0,
+        );
+    }
+
+    #[test]
+    fn executes_recursive_function_calls() {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        assert_eq!(
+            run_function("let factorial = |n| n < 2 ? 1 : n * factorial(n - 1);", 0, 5.0),
+            120.0,
+        );
     }
 
     #[test]

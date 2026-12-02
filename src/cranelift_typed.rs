@@ -182,7 +182,7 @@ mod tests {
         let bytes = std::fs::read(&path).expect("read typed object");
         assert!(!bytes.is_empty());
         #[cfg(target_os = "linux")]
-        assert!(bytes.starts_with(b"\\x7fELF"));
+        assert!(bytes.starts_with(b"\x7fELF"));
         std::fs::remove_file(path).expect("remove typed object");
     }
 

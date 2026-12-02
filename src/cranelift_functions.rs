@@ -759,7 +759,7 @@ mod tests {
     fn lowers_loop_control_and_calls_in_function_conditions() {
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         assert_eq!(run_function(
-            "let positive = |x| x > 0; let sum = |n| (let i = 0; let total = 0; while (i < n) (i = i + 1; if (i == 3) (continue;); if (i == 6) (break;); total = total + i;); return total;);",
+            "let positive = |x| x > 0; let sum = |n| (let i = 0; let total = 0; while (positive(n - i)) (i = i + 1; if (i == 3) (continue;); if (i == 6) (break;); total = total + i;); return total;);",
             1, 8.0
         ), 12.0);
     }

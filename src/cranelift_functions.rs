@@ -131,7 +131,7 @@ fn infer_expression_type(
                 _ => None,
             }
         }
-        ExprKind::Call { callee, args } => {
+        ExprKind::Call { callee, args: _ } => {
             let function = resolve_direct_callee(callee, bindings)?;
             if let Some(result) = returns.get(&function) { Some(*result) } else { None }
         }
@@ -199,7 +199,7 @@ fn lower_expression_with_calls(
     match &expression.kind {
         ExprKind::Read(binding) if cell_ptrs.contains_key(binding) => {
             let pointer = cell_ptrs[binding];
-            let value = builder.ins().load(types::F64, MemFlags::new(), pointer, 0);
+            let value = builder.ins().load(types::F64, MemFlags::from_u32(0), pointer, 0);
             Ok(TypedValue { value, ty: ValueType::Number })
         }
         ExprKind::Call { callee, args } => {
@@ -421,15 +421,13 @@ pub fn emit_function_object(
                 cell_ptrs.insert(*captured, parameters[argument_index]);
                 argument_index += 1;
             }
-            let mut planned_parameters = HashMap::new();
-            for destination in &activation.parameter_slots {
-                planned_parameters.insert(destination, parameters[argument_index]);
+            let mut planned_parameters = Vec::with_capacity(activation.parameter_slots.len());
+            for _destination in &activation.parameter_slots {
+                planned_parameters.push(parameters[argument_index]);
                 argument_index += 1;
             }
-            for binding in &function.params {
-                let value = *planned_parameters.get(&activation.parameter_slots[
-                    function.params.iter().position(|candidate| candidate == binding).unwrap()
-                ]).ok_or_else(|| format!("Falta argumento para parámetro {}", binding.0))?;
+            for (parameter_index, binding) in function.params.iter().enumerate() {
+                let value = planned_parameters[parameter_index];
                 if let Some(slot) = activation.cell_slots.get(binding) {
                     let stack_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
                     let pointer = builder.ins().stack_addr(pointer_type, stack_slot, 0);
@@ -493,7 +491,7 @@ pub fn emit_function_object(
                                 let result = match lowered.ty {
                                     ValueType::Number => lowered.value,
                                     ValueType::Bool => {
-                                        let condition = builder.ins().icmp_imm(
+                                        let condition = builder.ins().icmp_imm_u(
                                             cranelift_codegen::ir::condcodes::IntCC::NotEqual, lowered.value, 0);
                                         let yes = builder.ins().f64const(1.0);
                                         let no = builder.ins().f64const(0.0);
@@ -518,7 +516,7 @@ pub fn emit_function_object(
             let result = match result.ty {
                 ValueType::Number => result.value,
                 ValueType::Bool => {
-                    let truth = builder.ins().icmp_imm(
+                    let truth = builder.ins().icmp_imm_u(
                         cranelift_codegen::ir::condcodes::IntCC::NotEqual,
                         result.value,
                         0,

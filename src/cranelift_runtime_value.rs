@@ -1427,9 +1427,9 @@ mod tests {
         let key = HlCraneliftValue::number(1.0);
         let value = HlCraneliftValue::number(2.0);
         assert_eq!(hl_cranelift_map_set(context, &map, &key, &value), HL_RUNTIME_RESOURCE_LIMIT);
-        let mut length = 99usize;
-        assert_eq!(hl_cranelift_map_len(context, &map, &mut length), HL_RUNTIME_RESOURCE_LIMIT);
-        assert_eq!(length, 99);
+        let context_ref = unsafe { &*context };
+        assert_eq!(context_ref.maps[0].len(), 0);
+        assert_eq!(context_ref.heap_bytes, budget);
         assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
     }
 

@@ -14,7 +14,7 @@ use cranelift_module::{default_libcall_names, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 
 #[derive(Clone)]
-struct LoopBlocks {
+pub(crate) struct LoopBlocks {
     header: Block,
     exit: Block,
     carried: Vec<crate::hir::BindingId>,

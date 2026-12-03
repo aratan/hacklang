@@ -186,6 +186,7 @@ pub(crate) fn lower_statements_with(
                 builder.ins().jump(context.header, &args);
                 reachable = false;
             }
+            StmtKind::Print(_) => return Err("print no soportado por Cranelift: falta la ABI de salida del runtime standalone".into()),
             StmtKind::Return(expression) => {
                 let value = lower_expr(builder, expression, values)?;
                 return_value(builder, value)?;
@@ -719,4 +720,15 @@ mod tests {
         assert!(emit_control_flow_object(&[statement(0, StmtKind::Continue)], &path).is_err());
         let _ = std::fs::remove_file(path);
     }
+    #[test]
+    fn rejects_print_until_standalone_output_abi_exists() {
+        let path = std::env::temp_dir().join(format!("hacklang-cranelift-print-{}.o", std::process::id()));
+        let error = emit_control_flow_object(
+            &[statement(0, StmtKind::Print(number(0, 1.0)))],
+            &path,
+        ).expect_err("print must not be silently accepted without a runtime output ABI");
+        assert!(error.contains("print no soportado por Cranelift"));
+        let _ = std::fs::remove_file(path);
+    }
+
 }

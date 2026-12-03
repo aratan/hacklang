@@ -355,6 +355,52 @@ mod tests {
         assert_eq!(indexed_value.payload, 1);
         assert_eq!(hl_cranelift_context_destroy(index_context), 0);
 
+        // A computed numeric index must execute through the same runtime ABI.
+        let computed_index_expression = crate::hir::Expression {
+            id: crate::hir::ExprId(35),
+            kind: crate::hir::ExprKind::Index {
+                target: Box::new(crate::hir::Expression {
+                    id: crate::hir::ExprId(30),
+                    kind: crate::hir::ExprKind::Array(vec![
+                        crate::hir::Expression { id: crate::hir::ExprId(31), kind: crate::hir::ExprKind::Number(10.0) },
+                        crate::hir::Expression { id: crate::hir::ExprId(32), kind: crate::hir::ExprKind::Number(20.0) },
+                        crate::hir::Expression { id: crate::hir::ExprId(33), kind: crate::hir::ExprKind::Number(30.0) },
+                    ]),
+                }),
+                index: Box::new(crate::hir::Expression {
+                    id: crate::hir::ExprId(34),
+                    kind: crate::hir::ExprKind::Binary {
+                        op: crate::hir::BinaryOp::Sub,
+                        left: Box::new(crate::hir::Expression { id: crate::hir::ExprId(36), kind: crate::hir::ExprKind::Number(2.0) }),
+                        right: Box::new(crate::hir::Expression { id: crate::hir::ExprId(37), kind: crate::hir::ExprKind::Number(1.0) }),
+                    },
+                }),
+            },
+        };
+        let computed_object = std::env::temp_dir().join(format!("{stem}-index-computed.o"));
+        let computed_shared = std::env::temp_dir().join(format!("{stem}-index-computed.so"));
+        crate::cranelift_aggregates::emit_array_index_object(&computed_index_expression, &computed_object)
+            .expect("emit computed-index HIR object");
+        let computed_link = Command::new("ld")
+            .arg("-shared").arg("-o").arg(&computed_shared).arg(&computed_object)
+            .arg("-L").arg(&runtime_dir).arg("-lhacklang_cranelift_runtime")
+            .arg("-rpath").arg(&runtime_dir).output().expect("link computed-index HIR object");
+        assert!(computed_link.status.success(), "computed-index object link failed: {}",
+            String::from_utf8_lossy(&computed_link.stderr));
+        let computed_path = CString::new(computed_shared.to_string_lossy().as_bytes()).unwrap();
+        let computed_handle = unsafe { dlopen(computed_path.as_ptr(), 2) };
+        assert!(!computed_handle.is_null(), "dlopen failed for computed-index object");
+        let computed_address = unsafe { dlsym(computed_handle, hir_entry_name.as_ptr()) };
+        assert!(!computed_address.is_null(), "computed-index hl_entry symbol missing");
+        let computed_entry: unsafe extern "C" fn(*mut HlCraneliftContext, *mut HlCraneliftValue) -> i32 =
+            unsafe { std::mem::transmute(computed_address) };
+        let mut computed_context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(100, 4096, &mut computed_context), 0);
+        let mut computed_value = HlCraneliftValue::number(-1.0);
+        assert_eq!(unsafe { computed_entry(computed_context, &mut computed_value) }, 0);
+        assert_eq!(computed_value.as_number(), Some(20.0));
+        assert_eq!(hl_cranelift_context_destroy(computed_context), 0);
+
         // A runtime bounds error must propagate without modifying the output.
         let out_of_bounds_expression = crate::hir::Expression {
             id: crate::hir::ExprId(22),
@@ -433,11 +479,12 @@ mod tests {
         assert_eq!(invalid_output, 123);
 
         assert_eq!(unsafe { dlclose(oob_handle) }, 0);
+        assert_eq!(unsafe { dlclose(computed_handle) }, 0);
         assert_eq!(unsafe { dlclose(index_handle) }, 0);
         assert_eq!(unsafe { dlclose(string_handle) }, 0);
         assert_eq!(unsafe { dlclose(empty_handle) }, 0);
         assert_eq!(unsafe { dlclose(hir_handle) }, 0);
-        for path in [&oob_object, &oob_shared, &index_object, &index_shared, &string_object, &string_shared, &hir_object, &hir_shared, &empty_object, &empty_shared] {
+        for path in [&oob_object, &oob_shared, &computed_object, &computed_shared, &index_object, &index_shared, &string_object, &string_shared, &hir_object, &hir_shared, &empty_object, &empty_shared] {
             std::fs::remove_file(path).expect("remove generated HIR artifact");
         }
         assert_eq!(unsafe { dlclose(handle) }, 0);

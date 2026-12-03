@@ -1430,7 +1430,10 @@ pub fn emit_function_object(
     let mut module = ObjectModule::new(object_builder);
 
     let pointer_type = module.target_config().pointer_type();
-    let uses_array_runtime = program.functions.iter().any(|function|
+    // The exported module entrypoint lowers top-level statements too; include
+    // them when deciding whether the shared aggregate runtime imports are needed.
+    let uses_array_runtime = statements_use_array_runtime(&program.statements)
+        || program.functions.iter().any(|function|
         function.body.expression.as_ref().is_some_and(expression_uses_array_runtime)
             || statements_use_array_runtime(&function.body.statements)
             || parameter_types[&function.id].iter().any(|ty| matches!(ty,

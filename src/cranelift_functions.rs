@@ -1080,6 +1080,7 @@ fn infer_return_types(
     program: &Program,
     bindings: &HashMap<BindingId, FunctionId>,
     parameter_types: &HashMap<FunctionId, Vec<ValueType>>,
+    allow_incomplete: bool,
 ) -> Result<HashMap<FunctionId, ValueType>, String> {
     let mut returns = HashMap::new();
     // Fixed-point iteration resolves forward and recursive references whenever
@@ -1094,14 +1095,19 @@ fn infer_return_types(
             for capture in &function.captures {
                 values.insert(capture.binding, ValueType::Number);
             }
-            let inferred = match &function.body.expression {
-                Some(expression) => infer_expression_type(expression, &values, bindings, &returns)?,
+            let inferred_result = match &function.body.expression {
+                Some(expression) => infer_expression_type(expression, &values, bindings, &returns),
                 None if function.body.statements.is_empty() && function.body.implicit_zero_return => {
-                    Some(ValueType::Number)
+                    Ok(Some(ValueType::Number))
                 }
                 None => infer_statement_return_type(
                     &function.body.statements, &mut values, bindings, &returns
-                )?.or_else(|| if function.body.implicit_zero_return { Some(ValueType::Number) } else { None }),
+                ).map(|result| result.or_else(|| if function.body.implicit_zero_return { Some(ValueType::Number) } else { None })),
+            };
+            let inferred = match inferred_result {
+                Ok(value) => value,
+                Err(_) if allow_incomplete => continue,
+                Err(error) => return Err(error),
             };
             if let Some(ty) = inferred {
                 if returns.get(&function.id) != Some(&ty) {
@@ -1367,7 +1373,7 @@ pub fn emit_function_object(
     let mut returns = HashMap::new();
     for _ in 0..=program.functions.len().saturating_mul(2).max(1) {
         let next_parameters = infer_function_parameter_types(program, &bindings, &returns)?;
-        let next_returns = infer_return_types(program, &bindings, &next_parameters)?;
+        let next_returns = infer_return_types(program, &bindings, &next_parameters, true)?;
         let stable = next_parameters == parameter_types && next_returns == returns;
         parameter_types = next_parameters;
         returns = next_returns;
@@ -1375,6 +1381,8 @@ pub fn emit_function_object(
             break;
         }
     }
+    // Re-run strictly after the mutually dependent parameter/return types converge.
+    returns = infer_return_types(program, &bindings, &parameter_types, false)?;
     let arities: HashMap<_, _> = program.functions.iter()
         .map(|function| (function.id, function.params.len())).collect();
 

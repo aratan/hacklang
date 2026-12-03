@@ -321,7 +321,7 @@ jobs:
           done
           if ((${#packages[@]})); then sudo apt-get purge -y "${packages[@]}"; fi
           # libc6-dev and libgcc-15-dev provide link inputs, not C compilers.
-          sudo apt-get install -y libc6-dev libgcc-15-dev
+          sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get install -y --no-install-recommends libc6-dev libgcc-15-dev
           export PATH="$HOME/.cargo/bin:/usr/bin:/bin"
           for compiler in cc gcc g++ c++ clang clang++; do
             if command -v "$compiler" >/dev/null 2>&1 && test -x "$(command -v "$compiler")"; then

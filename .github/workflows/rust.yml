@@ -331,7 +331,9 @@ jobs:
             fi
           done
           command -v ld
-          echo "RUSTFLAGS=-C linker-flavor=ld.lld -C linker=$rust_lld" >> "$GITHUB_ENV"
+          gcc_lib_dir="$(find /usr/lib/gcc/x86_64-linux-gnu -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          test -d "$gcc_lib_dir"
+          echo "RUSTFLAGS=-C linker-flavor=ld.lld -C linker=$rust_lld -C link-arg=-L/usr/lib/x86_64-linux-gnu -C link-arg=-L$gcc_lib_dir" >> "$GITHUB_ENV"
           echo "HACKLANG_DIRECT_LINKER=1" >> "$GITHUB_ENV"
           echo "PATH=$PATH" >> "$GITHUB_ENV"
       - name: Build and test standalone runtime without C compiler

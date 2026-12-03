@@ -777,7 +777,7 @@ fn infer_expression_type(
         ExprKind::Length(target) => {
             let target_type = infer_expression_type(target, values, bindings, returns)?;
             if !matches!(target_type, Some(ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String | ValueType::MapNumber | ValueType::MapBool | ValueType::MapString)) {
-                return Err("len() en funciones Cranelift requiere un array, string o mapa local".into());
+                return Err(format!("len() en funciones Cranelift requiere un array, string o mapa local; destino={:?}; bindings conocidos={:?}", target.kind, values));
             }
             Some(ValueType::Number)
         }

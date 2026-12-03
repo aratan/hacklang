@@ -4,6 +4,9 @@
 #[path = "../../../src/stdlib_io.rs"]
 mod stdlib_io;
 
+#[path = "../../../src/stdlib_fs.rs"]
+mod stdlib_fs;
+
 #[path = "../../../src/cranelift_runtime_value.rs"]
 mod runtime_value;
 

@@ -900,6 +900,62 @@ mod tests {
         assert_eq!(unsafe { dlclose(failing_handle) }, 0);
         std::fs::remove_file(&failing_object).expect("remove failing function object");
         std::fs::remove_file(&failing_shared).expect("remove linked failing function object");
+
+        // Execute module-scope aggregates through the same runtime used by
+        // function activations. This checks deep-copy behavior, arrays, maps,
+        // UTF-8 strings, indexed writes, and parity with the interpreter.
+        use crate::hir::{ExprId, ExprKind, Expression, StmtId, StmtKind, Statement};
+        let module_source = r#"let values = [10, 20]; let copy = values; copy[1] = 42; let table = @("x": 5); table["x"] = copy[1]; let text = "aé🙂"; let result = len(values) + values[1] + table["x"] + len(text);"#;
+        let mut module_lexer = Lexer::new(module_source.to_string());
+        let module_tokens = module_lexer.tokenize().expect("tokenize module aggregate source");
+        let mut module_parser = Parser::new(module_tokens);
+        let module_ast = module_parser.parse_program().expect("parse module aggregate source");
+        let mut module_program = hir::lower(&module_ast).expect("lower module aggregate source");
+        let result_binding = module_program.bindings.iter()
+            .find(|binding| binding.name == "result")
+            .expect("module result binding").id;
+        module_program.statements.push(Statement {
+            id: StmtId(90_001),
+            kind: StmtKind::Return(Expression {
+                id: ExprId(90_001),
+                kind: ExprKind::Read(result_binding),
+            }),
+        });
+        let module_object = std::env::temp_dir().join(format!("{stem}-module-aggregates.o"));
+        let module_shared = std::env::temp_dir().join(format!("{stem}-module-aggregates.so"));
+        let module_plan = memory::plan(&module_program);
+        crate::cranelift_functions::emit_function_object(&module_program, &module_plan, &module_object)
+            .expect("emit module aggregate entrypoint");
+        link_object(&module_object, &module_shared, &runtime_dir);
+        let module_path = CString::new(module_shared.to_string_lossy().as_bytes()).unwrap();
+        let module_handle = unsafe { dlopen(module_path.as_ptr(), 2) };
+        assert!(!module_handle.is_null(), "dlopen failed for module aggregate object");
+        let module_symbol = CString::new("hl_entry").unwrap();
+        let module_address = unsafe { dlsym(module_handle, module_symbol.as_ptr()) };
+        assert!(!module_address.is_null(), "module aggregate entrypoint missing");
+        let module_entry: extern "C" fn(*mut HlCraneliftContext) -> f64 =
+            unsafe { std::mem::transmute(module_address) };
+        let mut module_context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(1000, 16384, &mut module_context), 0);
+        let module_actual = module_entry(module_context);
+        let mut module_message = [0u8; 128];
+        let mut module_message_length = 0usize;
+        let mut module_error = -1i32;
+        assert_eq!(hl_cranelift_context_last_error(module_context, module_message.as_mut_ptr(),
+            module_message.len(), &mut module_message_length, &mut module_error), 0);
+        assert_eq!(module_error, 0, "module aggregate execution must not leave a runtime error");
+        let mut module_evaluator = Evaluator::new();
+        module_evaluator.evaluate(&module_ast).expect("evaluate module aggregate source");
+        let module_expected = match module_evaluator.get_var("result") {
+            Some(Value::Number(value)) => *value,
+            other => panic!("module aggregate result is not numeric: {other:?}"),
+        };
+        assert_eq!(module_actual, module_expected, "module aggregate Cranelift result must match interpreter");
+        assert_eq!(module_actual, 67.0);
+        assert_eq!(hl_cranelift_context_destroy(module_context), 0);
+        assert_eq!(unsafe { dlclose(module_handle) }, 0);
+        std::fs::remove_file(&module_object).expect("remove module aggregate object");
+        std::fs::remove_file(&module_shared).expect("remove linked module aggregate object");
     }
 
 }

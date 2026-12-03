@@ -23,6 +23,8 @@ pub const HL_RUNTIME_INVALID_UTF8: i32 = 9;
 pub const HL_RUNTIME_INVALID_INDEX: i32 = 10;
 pub const HL_RUNTIME_OUT_OF_BOUNDS: i32 = 11;
 pub const HL_RUNTIME_KEY_NOT_FOUND: i32 = 12;
+pub const HL_RUNTIME_END_OF_INPUT: i32 = 13;
+pub const HL_RUNTIME_IO_ERROR: i32 = 14;
 
 /// C-compatible scalar. Number payloads are IEEE-754 f64 bits; Bool is 0 or 1.
 /// Reserved flags must be zero.
@@ -340,6 +342,58 @@ pub extern "C" fn hl_cranelift_context_last_error(
         *out_error_code = context.error_code;
     }
     HL_RUNTIME_OK
+}
+
+fn io_read_line_with_reader<R: std::io::BufRead>(
+    context: &mut HlCraneliftContext,
+    reader: &mut R,
+    out_value: *mut HlCraneliftValue,
+) -> i32 {
+    if out_value.is_null() { return HL_RUNTIME_NULL_POINTER; }
+    match crate::stdlib_io::read_line(reader) {
+        Ok(line) => {
+            let context_ptr = context as *mut HlCraneliftContext;
+            let bytes = line.as_bytes();
+            let mut value = HlCraneliftValue::boolean(false);
+            let status = hl_cranelift_string_new(context_ptr, bytes.as_ptr(), bytes.len(), &mut value);
+            if status == HL_RUNTIME_OK {
+                unsafe { out_value.write(value); }
+            }
+            status
+        }
+        Err(crate::stdlib_io::ReadLineError::Eof) => {
+            context.set_error(HL_RUNTIME_END_OF_INPUT, b"io_read_line(): fin de entrada (EOF)");
+            HL_RUNTIME_END_OF_INPUT
+        }
+        Err(crate::stdlib_io::ReadLineError::TooLong) => {
+            context.set_error(HL_RUNTIME_RESOURCE_LIMIT, b"io_read_line(): la linea supera 65536 bytes");
+            HL_RUNTIME_RESOURCE_LIMIT
+        }
+        Err(crate::stdlib_io::ReadLineError::InvalidUtf8) => {
+            context.set_error(HL_RUNTIME_INVALID_UTF8, b"io_read_line(): la entrada no es UTF-8 valida");
+            HL_RUNTIME_INVALID_UTF8
+        }
+        Err(crate::stdlib_io::ReadLineError::Io(_)) => {
+            context.set_error(HL_RUNTIME_IO_ERROR, b"io_read_line(): error de lectura en stdin");
+            HL_RUNTIME_IO_ERROR
+        }
+    }
+}
+
+/// Read one UTF-8 line from stdin into a context-owned string handle.
+/// LF/CRLF, final unterminated lines, EOF and the 64 KiB limit share the
+/// interpreter's implementation in stdlib_io.
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_io_read_line(
+    context: *mut HlCraneliftContext,
+    out_value: *mut HlCraneliftValue,
+) -> i32 {
+    if context.is_null() || out_value.is_null() { return HL_RUNTIME_NULL_POINTER; }
+    let context = unsafe { &mut *context };
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
+    let stdin = std::io::stdin();
+    let mut input = stdin.lock();
+    io_read_line_with_reader(context, &mut input, out_value)
 }
 
 /// Maximum accumulated output per execution context (1 MiB).

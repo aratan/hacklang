@@ -71,6 +71,7 @@ pub(crate) fn lower_statements_with(
                         ValueType::Number => types::F64,
                         ValueType::Bool => types::I8,
                         ValueType::ArrayNumber | ValueType::ArrayBool => types::I64,
+                        ValueType::ArrayNumber | ValueType::ArrayBool => types::I64,
                     };
                     (*binding, builder.append_block_param(merge_block, ty))
                 }).collect();
@@ -119,6 +120,7 @@ pub(crate) fn lower_statements_with(
                     let ty = match values[binding].ty {
                         ValueType::Number => types::F64,
                         ValueType::Bool => types::I8,
+                        ValueType::ArrayNumber | ValueType::ArrayBool => types::I64,
                     };
                     (*binding, builder.append_block_param(header, ty))
                 }).collect();
@@ -126,6 +128,7 @@ pub(crate) fn lower_statements_with(
                     let ty = match values[binding].ty {
                         ValueType::Number => types::F64,
                         ValueType::Bool => types::I8,
+                        ValueType::ArrayNumber | ValueType::ArrayBool => types::I64,
                     };
                     (*binding, builder.append_block_param(exit, ty))
                 }).collect();

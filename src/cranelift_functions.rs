@@ -565,6 +565,66 @@ fn lower_index_assignment(
     Ok(())
 }
 
+
+fn emit_function_return(
+    builder: &mut FunctionBuilder<'_>,
+    runtime_context: cranelift_codegen::ir::Value,
+    value: TypedValue,
+    expected_type: ValueType,
+    output_pointer: Option<cranelift_codegen::ir::Value>,
+    helpers: Option<&RuntimeFunctionRefs>,
+    pointer_type: cranelift_codegen::ir::Type,
+) -> Result<(), String> {
+    if value.ty != expected_type {
+        return Err("El valor devuelto no coincide con el tipo inferido de la función".into());
+    }
+    let result = if matches!(expected_type,
+        ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String |
+        ValueType::MapNumber | ValueType::MapBool | ValueType::MapString
+    ) {
+        let output = output_pointer.ok_or_else(|| "Falta el out-slot oculto para retorno agregado".to_string())?;
+        let helpers = helpers.ok_or_else(|| "Runtime Cranelift de agregados no declarado".to_string())?;
+        match expected_type {
+            ValueType::ArrayNumber | ValueType::ArrayBool => {
+                let call = builder.ins().call(helpers.array_clone, &[runtime_context, value.value, output]);
+                let status = builder.inst_results(call)[0];
+                record_runtime_status(builder, runtime_context, status, helpers);
+            }
+            ValueType::MapNumber | ValueType::MapBool | ValueType::MapString => {
+                let call = builder.ins().call(helpers.map_clone, &[runtime_context, value.value, output]);
+                let status = builder.inst_results(call)[0];
+                record_runtime_status(builder, runtime_context, status, helpers);
+            }
+            ValueType::String => {
+                for (offset, ty) in [(0, types::I32), (4, types::I32), (8, types::I64)] {
+                    let part = builder.ins().load(ty, MemFlagsData::new(), value.value, offset);
+                    builder.ins().store(MemFlagsData::new(), part, output, offset);
+                }
+            }
+            _ => unreachable!(),
+        }
+        builder.ins().f64const(0.0)
+    } else {
+        match expected_type {
+            ValueType::Number => value.value,
+            ValueType::Bool => {
+                let truth = builder.ins().icmp_imm_u(
+                    cranelift_codegen::ir::condcodes::IntCC::NotEqual,
+                    value.value,
+                    0,
+                );
+                let yes = builder.ins().f64const(1.0);
+                let no = builder.ins().f64const(0.0);
+                builder.ins().select(truth, yes, no)
+            }
+            _ => return Err("Tipo de retorno Cranelift no soportado".into()),
+        }
+    };
+    let _ = pointer_type;
+    builder.ins().return_(&[result]);
+    Ok(())
+}
+
 fn expression_uses_array_runtime(expression: &Expression) -> bool {
     match &expression.kind {
         ExprKind::Array(_) | ExprKind::String(_) | ExprKind::Length(_) | ExprKind::Index { .. } => true,

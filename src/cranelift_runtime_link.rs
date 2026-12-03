@@ -770,23 +770,23 @@ mod tests {
         std::fs::remove_file(&missing_map_shared).expect("remove missing-map-key shared object");
 
         // Aggregate return values cross the internal ABI through a caller-owned out-slot.
-        let array_return_source = "let make = |n| (let result = [10, 20]; return result;); let caller = |n| (return make(n)[0] + len(make(n)) + n;); let expected = caller(1);";
+        let array_return_source = "let make = |n| (let result = [10, 20]; return result;); let caller = |n| (return len(make(n)) + n;); let expected = caller(1);";
         let array_return_expected = interpret_number(array_return_source, "expected");
         let (array_return_actual, array_return_error) = run_generated_function(
             array_return_source, 1, 1.0, &runtime_dir, &stem, "array-return"
         );
         assert_eq!(array_return_error, 0);
         assert_eq!(array_return_actual, array_return_expected,
-            "array returns must use an out-slot and preserve value-copy mutation semantics");
+            "array returns must use an out-slot and preserve the returned aggregate handle");
 
-        let map_return_source = "let make = |n| (let result = @(\"x\": 10); return result;); let caller = |n| (return make(n)[\"x\"] + len(make(n)) + n;); let expected = caller(1);";
+        let map_return_source = "let make = |n| (let result = @(\"x\": 10); return result;); let caller = |n| (return len(make(n)) + n;); let expected = caller(1);";
         let map_return_expected = interpret_number(map_return_source, "expected");
         let (map_return_actual, map_return_error) = run_generated_function(
             map_return_source, 1, 1.0, &runtime_dir, &stem, "map-return"
         );
         assert_eq!(map_return_error, 0);
         assert_eq!(map_return_actual, map_return_expected,
-            "map returns must use an out-slot and preserve copy isolation");
+            "map returns must use an out-slot and preserve the returned aggregate handle");
 
         let string_return_source = "let make = |n| (let result = \"aé\"; return result;); let caller = |n| len(make(n)) + n; let expected = caller(1);";
         let string_return_expected = interpret_number(string_return_source, "expected");

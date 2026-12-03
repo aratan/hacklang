@@ -378,7 +378,7 @@ pub extern "C" fn hl_cranelift_print(
     }
     if context.output.try_reserve(required).is_err() { return HL_RUNTIME_OUT_OF_MEMORY; }
     context.output.append(&mut rendered);
-    context.output.push(b'\\n');
+    context.output.push(b'\n');
     HL_RUNTIME_OK
 }
 

@@ -39,6 +39,9 @@ jobs:
           nm -D "$runtime" | grep -q ' T hl_cranelift_number_add'
           nm -D "$runtime" | grep -q ' T hl_cranelift_array_new'
           nm -D "$runtime" | grep -q ' T hl_cranelift_array_len'
+          nm -D "$runtime" | grep -q ' T hl_cranelift_string_new'
+          nm -D "$runtime" | grep -q ' T hl_cranelift_string_len'
+          nm -D "$runtime" | grep -q ' T hl_cranelift_string_index'
           nm -D "$runtime" | grep -q ' T hl_cranelift_map_new'
           nm -D "$runtime" | grep -q ' T hl_cranelift_map_get'
           cargo test cranelift_runtime_link::tests::generated_cranelift_object_calls_standalone_runtime_and_returns_13 -- --ignored

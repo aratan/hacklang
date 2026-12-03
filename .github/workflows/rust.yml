@@ -313,6 +313,9 @@ jobs:
           host="$(rustc -vV | sed -n 's/^host: //p')"
           rust_lld="$(rustc --print sysroot)/lib/rustlib/$host/bin/rust-lld"
           test -x "$rust_lld"
+          # Keep libc and libgcc development linker inputs marked manual before removing compilers.
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libc6-dev libgcc-15-dev
+          sudo apt-mark manual libc6-dev libgcc-15-dev
           packages=()
           for package in gcc g++ clang gcc-12 gcc-13 gcc-14 gcc-15 g++-12 g++-13 g++-14 g++-15 clang-14 clang-15 clang-16 clang-17 clang-18 clang-19 clang-20 clang-21 clang-22 clang-23; do
             if dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null | grep -qx installed; then
@@ -320,8 +323,6 @@ jobs:
             fi
           done
           if ((${#packages[@]})); then sudo apt-get purge -y "${packages[@]}"; fi
-          # libc6-dev and libgcc-15-dev provide link inputs, not C compilers.
-          sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get install -y --no-install-recommends libc6-dev libgcc-15-dev
           export PATH="$HOME/.cargo/bin:/usr/bin:/bin"
           for compiler in cc gcc g++ c++ clang clang++; do
             if command -v "$compiler" >/dev/null 2>&1 && test -x "$(command -v "$compiler")"; then

@@ -728,13 +728,13 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
     #[test]
-    fn rejects_print_until_standalone_output_abi_exists() {
+    fn rejects_print_when_control_wrapper_has_no_runtime_callback() {
         let path = std::env::temp_dir().join(format!("hacklang-cranelift-print-{}.o", std::process::id()));
         let error = emit_control_flow_object(
             &[statement(0, StmtKind::Print(number(0, 1.0)))],
             &path,
         ).expect_err("print must not be silently accepted without a runtime output ABI");
-        assert!(error.contains("print no soportado por Cranelift"));
+        assert!(error.contains("print requiere el runtime standalone Cranelift"));
         let _ = std::fs::remove_file(path);
     }
 

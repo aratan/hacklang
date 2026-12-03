@@ -770,7 +770,7 @@ mod tests {
         std::fs::remove_file(&missing_map_shared).expect("remove missing-map-key shared object");
 
         // Aggregate return values cross the internal ABI through a caller-owned out-slot.
-        let array_return_source = "let make = |n| (let result = [10, 20]; return result;); let caller = |n| return make(n)[0] + len(make(n)) + n; let expected = caller(1);";
+        let array_return_source = "let make = |n| (let result = [10, 20]; return result;); let caller = |n| (return make(n)[0] + len(make(n)) + n;); let expected = caller(1);";
         let array_return_expected = interpret_number(array_return_source, "expected");
         let (array_return_actual, array_return_error) = run_generated_function(
             array_return_source, 1, 1.0, &runtime_dir, &stem, "array-return"
@@ -779,7 +779,7 @@ mod tests {
         assert_eq!(array_return_actual, array_return_expected,
             "array returns must use an out-slot and preserve value-copy mutation semantics");
 
-        let map_return_source = "let make = |n| (let result = @(\"x\": 10); return result;); let caller = |n| return make(n)[\"x\"] + len(make(n)) + n; let expected = caller(1);";
+        let map_return_source = "let make = |n| (let result = @(\"x\": 10); return result;); let caller = |n| (return make(n)[\"x\"] + len(make(n)) + n;); let expected = caller(1);";
         let map_return_expected = interpret_number(map_return_source, "expected");
         let (map_return_actual, map_return_error) = run_generated_function(
             map_return_source, 1, 1.0, &runtime_dir, &stem, "map-return"

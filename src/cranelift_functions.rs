@@ -2065,7 +2065,7 @@ mod tests {
                 ),
                 crate::cranelift_runtime_value::HL_RUNTIME_OK
             );
-            assert_eq!(&native_output[..native_output_length], "12.5\\ntrue\\naé🙂\\n".as_bytes());
+            assert_eq!(&native_output[..native_output_length], "12.5\ntrue\naé🙂\n".as_bytes());
             assert_eq!(
                 crate::cranelift_runtime_value::hl_cranelift_context_destroy(runtime_context),
                 crate::cranelift_runtime_value::HL_RUNTIME_OK

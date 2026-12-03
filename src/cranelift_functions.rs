@@ -2055,7 +2055,7 @@ mod tests {
                 ),
                 crate::cranelift_runtime_value::HL_RUNTIME_OK
             );
-            assert_eq!(entry(runtime_context), 42.0);
+            assert_eq!(entry(runtime_context.cast::<c_void>()), 42.0);
             let mut native_output = [0u8; 64];
             let mut native_output_length = 0usize;
             assert_eq!(

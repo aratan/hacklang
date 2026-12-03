@@ -531,6 +531,42 @@ mod tests {
                 String::from_utf8_lossy(&link.stderr));
         }
 
+        fn run_generated_function(
+            source: &str,
+            function_index: usize,
+            argument: f64,
+            runtime_dir: &Path,
+            stem: &str,
+            suffix: &str,
+        ) -> (f64, i32) {
+            let object = std::env::temp_dir().join(format!("{stem}-{suffix}.o"));
+            let shared = std::env::temp_dir().join(format!("{stem}-{suffix}.so"));
+            let program = emit(source, &object);
+            let function_id = program.functions[function_index].id.0;
+            link_object(&object, &shared, runtime_dir);
+            let path = CString::new(shared.to_string_lossy().as_bytes()).unwrap();
+            let handle = unsafe { dlopen(path.as_ptr(), 2) };
+            assert!(!handle.is_null(), "dlopen failed for {suffix} function object");
+            let symbol = CString::new(format!("hl_fn_{function_id}")).unwrap();
+            let address = unsafe { dlsym(handle, symbol.as_ptr()) };
+            assert!(!address.is_null(), "function symbol missing for {suffix}");
+            let function: extern "C" fn(*mut HlCraneliftContext, f64) -> f64 =
+                unsafe { std::mem::transmute(address) };
+            let mut context = core::ptr::null_mut();
+            assert_eq!(hl_cranelift_context_create(1000, 16384, &mut context), 0);
+            let result = function(context, argument);
+            let mut message = [0u8; 128];
+            let mut message_length = 0usize;
+            let mut error_code = -1i32;
+            assert_eq!(hl_cranelift_context_last_error(context, message.as_mut_ptr(), message.len(),
+                &mut message_length, &mut error_code), 0);
+            assert_eq!(hl_cranelift_context_destroy(context), 0);
+            assert_eq!(unsafe { dlclose(handle) }, 0);
+            std::fs::remove_file(&object).expect("remove generated aggregate-return object");
+            std::fs::remove_file(&shared).expect("remove linked aggregate-return object");
+            (result, error_code)
+        }
+
         let runtime_dir = std::env::current_dir().expect("repository working directory")
             .join("target/cranelift-runtime/release");
         let stem = format!("hacklang-cranelift-function-arrays-{}", std::process::id());
@@ -732,6 +768,34 @@ mod tests {
         assert_eq!(unsafe { dlclose(missing_map_handle) }, 0);
         std::fs::remove_file(&missing_map_object).expect("remove missing-map-key object");
         std::fs::remove_file(&missing_map_shared).expect("remove missing-map-key shared object");
+
+        // Aggregate return values cross the internal ABI through a caller-owned out-slot.
+        let array_return_source = "let make = |n| (let result = [10, 20]; return result;); let caller = |n| (let copy = make(n); copy[0] = 99; return copy[0] + len(copy) + n;); let expected = caller(1);";
+        let array_return_expected = interpret_number(array_return_source, "expected");
+        let (array_return_actual, array_return_error) = run_generated_function(
+            array_return_source, 1, 1.0, &runtime_dir, &stem, "array-return"
+        );
+        assert_eq!(array_return_error, 0);
+        assert_eq!(array_return_actual, array_return_expected,
+            "array returns must use an out-slot and preserve value-copy mutation semantics");
+
+        let map_return_source = "let make = |n| (let result = @(\\\"x\\\": 10); return result;); let caller = |n| (let copy = make(n); copy[\\\"x\\\"] = 99; return copy[\\\"x\\\"] + len(copy) + n;); let expected = caller(1);";
+        let map_return_expected = interpret_number(map_return_source, "expected");
+        let (map_return_actual, map_return_error) = run_generated_function(
+            map_return_source, 1, 1.0, &runtime_dir, &stem, "map-return"
+        );
+        assert_eq!(map_return_error, 0);
+        assert_eq!(map_return_actual, map_return_expected,
+            "map returns must use an out-slot and preserve copy isolation");
+
+        let string_return_source = "let make = |n| (let result = \\\"aé\\\"; return result;); let caller = |n| len(make(n)) + n; let expected = caller(1);";
+        let string_return_expected = interpret_number(string_return_source, "expected");
+        let (string_return_actual, string_return_error) = run_generated_function(
+            string_return_source, 1, 1.0, &runtime_dir, &stem, "string-return"
+        );
+        assert_eq!(string_return_error, 0);
+        assert_eq!(string_return_actual, string_return_expected,
+            "string returns must preserve the immutable context-owned handle");
 
         // A runtime index failure is recorded in the same context and remains
         // observable even though the current function ABI returns a scalar.

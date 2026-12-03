@@ -247,6 +247,83 @@ mod tests {
         assert_eq!(&message[..message_length], b"evaluation step budget exceeded");
         assert_eq!(hl_cranelift_context_destroy(runtime_context), 0);
 
+        // Execute the actual HIR aggregate object, not only a forwarding stub.
+        let hir_object = std::env::temp_dir().join(format!("{stem}-hir.o"));
+        let hir_shared = std::env::temp_dir().join(format!("{stem}-hir.so"));
+        let hir_expression = crate::hir::Expression {
+            id: crate::hir::ExprId(2),
+            kind: crate::hir::ExprKind::Length(Box::new(crate::hir::Expression {
+                id: crate::hir::ExprId(1),
+                kind: crate::hir::ExprKind::Array(vec![
+                    crate::hir::Expression { id: crate::hir::ExprId(0), kind: crate::hir::ExprKind::Number(3.0) },
+                    crate::hir::Expression { id: crate::hir::ExprId(3), kind: crate::hir::ExprKind::Bool(true) },
+                ]),
+            })),
+        };
+        crate::cranelift_aggregates::emit_array_length_object(&hir_expression, &hir_object)
+            .expect("emit actual HIR aggregate object");
+        let hir_link = Command::new("ld")
+            .arg("-shared").arg("-o").arg(&hir_shared).arg(&hir_object)
+            .arg("-L").arg(&runtime_dir).arg("-lhacklang_cranelift_runtime")
+            .arg("-rpath").arg(&runtime_dir).output().expect("link HIR object");
+        assert!(hir_link.status.success(), "HIR object link failed: {}",
+            String::from_utf8_lossy(&hir_link.stderr));
+        let hir_path = CString::new(hir_shared.to_string_lossy().as_bytes()).unwrap();
+        let hir_handle = unsafe { dlopen(hir_path.as_ptr(), 2) };
+        assert!(!hir_handle.is_null(), "dlopen failed for HIR aggregate object");
+        let hir_entry_name = CString::new("hl_entry").unwrap();
+        let hir_entry_address = unsafe { dlsym(hir_handle, hir_entry_name.as_ptr()) };
+        assert!(!hir_entry_address.is_null(), "HIR hl_entry symbol missing");
+        let hir_entry: unsafe extern "C" fn(*mut HlCraneliftContext, *mut usize) -> i32 =
+            unsafe { std::mem::transmute(hir_entry_address) };
+        let mut hir_context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(100, 4096, &mut hir_context), 0);
+        let mut hir_length = usize::MAX;
+        assert_eq!(unsafe { hir_entry(hir_context, &mut hir_length) }, 0);
+        assert_eq!(hir_length, 2);
+        assert_eq!(hl_cranelift_context_destroy(hir_context), 0);
+
+        // The empty-array path must also execute correctly.
+        let empty_expression = crate::hir::Expression {
+            id: crate::hir::ExprId(5),
+            kind: crate::hir::ExprKind::Length(Box::new(crate::hir::Expression {
+                id: crate::hir::ExprId(4), kind: crate::hir::ExprKind::Array(vec![]),
+            })),
+        };
+        let empty_object = std::env::temp_dir().join(format!("{stem}-empty.o"));
+        let empty_shared = std::env::temp_dir().join(format!("{stem}-empty.so"));
+        crate::cranelift_aggregates::emit_array_length_object(&empty_expression, &empty_object)
+            .expect("emit empty-array HIR object");
+        let empty_link = Command::new("ld")
+            .arg("-shared").arg("-o").arg(&empty_shared).arg(&empty_object)
+            .arg("-L").arg(&runtime_dir).arg("-lhacklang_cranelift_runtime")
+            .arg("-rpath").arg(&runtime_dir).output().expect("link empty-array object");
+        assert!(empty_link.status.success(), "empty-array object link failed: {}",
+            String::from_utf8_lossy(&empty_link.stderr));
+        let empty_path = CString::new(empty_shared.to_string_lossy().as_bytes()).unwrap();
+        let empty_handle = unsafe { dlopen(empty_path.as_ptr(), 2) };
+        assert!(!empty_handle.is_null(), "dlopen failed for empty-array object");
+        let empty_address = unsafe { dlsym(empty_handle, hir_entry_name.as_ptr()) };
+        assert!(!empty_address.is_null(), "empty-array hl_entry symbol missing");
+        let empty_entry: unsafe extern "C" fn(*mut HlCraneliftContext, *mut usize) -> i32 =
+            unsafe { std::mem::transmute(empty_address) };
+        let mut empty_context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(100, 4096, &mut empty_context), 0);
+        let mut empty_length = usize::MAX;
+        assert_eq!(unsafe { empty_entry(empty_context, &mut empty_length) }, 0);
+        assert_eq!(empty_length, 0);
+        assert_eq!(hl_cranelift_context_destroy(empty_context), 0);
+
+        // Runtime errors must pass through unchanged and preserve the output.
+        let mut invalid_output = 123usize;
+        assert_eq!(unsafe { hir_entry(core::ptr::null_mut(), &mut invalid_output) }, 1);
+        assert_eq!(invalid_output, 123);
+
+        assert_eq!(unsafe { dlclose(empty_handle) }, 0);
+        assert_eq!(unsafe { dlclose(hir_handle) }, 0);
+        for path in [&hir_object, &hir_shared, &empty_object, &empty_shared] {
+            std::fs::remove_file(path).expect("remove generated HIR artifact");
+        }
         assert_eq!(unsafe { dlclose(handle) }, 0);
         std::fs::remove_file(object).expect("remove generated object");
         std::fs::remove_file(shared).expect("remove linked object");

@@ -1811,7 +1811,7 @@ pub fn emit_function_object(
             let zero = builder.ins().f64const(0.0);
             builder.ins().return_(&[zero]);
         }
-        builder.finalize(entry);
+        builder.finalize(target);
     }
     module.define_function(entry_id, &mut entry_context)
         .map_err(|error| format!("No se pudo definir hl_entry: {error}"))?;

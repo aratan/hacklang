@@ -1466,11 +1466,20 @@ pub fn emit_function_object(
                             &function_captures, helpers, pointer_type
                         )
                     };
+                    let mut return_value = |builder: &mut FunctionBuilder<'_>, value: TypedValue| {
+                        emit_function_return(
+                            builder, runtime_context, value, function_return_type,
+                            return_output_pointer, runtime_helpers.as_ref(), pointer_type
+                        )
+                    };
                     let reachable = lower_statements_with(
                         &mut builder, &function.body.statements, &mut values, &mut loops,
-                        &mut lower_expr, &mut write_binding, &mut write_index
+                        &mut lower_expr, &mut write_binding, &mut write_index, &mut return_value
                     )?;
                     if reachable {
+                        if aggregate_return {
+                            return Err("Una función que devuelve un agregado debe retornar en todas las rutas".into());
+                        }
                         Some(TypedValue { value: builder.ins().f64const(0.0), ty: ValueType::Number })
                     } else {
                         None
@@ -1478,21 +1487,10 @@ pub fn emit_function_object(
                 }
             };
             if let Some(result) = result {
-            let result = match result.ty {
-                ValueType::Number => result.value,
-                ValueType::Bool => {
-                    let truth = builder.ins().icmp_imm_u(
-                        cranelift_codegen::ir::condcodes::IntCC::NotEqual,
-                        result.value,
-                        0,
-                    );
-                    let yes = builder.ins().f64const(1.0);
-                    let no = builder.ins().f64const(0.0);
-                    builder.ins().select(truth, yes, no)
-                }
-                ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String | ValueType::MapNumber | ValueType::MapBool | ValueType::MapString => return Err("No se pueden devolver agregados desde funciones Cranelift todavía".into()),
-            };
-            builder.ins().return_(&[result]);
+                emit_function_return(
+                    &mut builder, runtime_context, result, function_return_type,
+                    return_output_pointer, runtime_helpers.as_ref(), pointer_type
+                )?;
             }
             builder.finalize(target);
         }

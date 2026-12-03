@@ -345,6 +345,50 @@ pub extern "C" fn hl_cranelift_context_last_error(
 /// Maximum accumulated output per execution context (1 MiB).
 pub const HL_RUNTIME_MAX_OUTPUT_BYTES: usize = 1024 * 1024;
 
+fn append_debug_value(context: &HlCraneliftContext, value: HlCraneliftValue, depth: usize, output: &mut String) -> Result<(), i32> {
+    use core::fmt::Write as _;
+    if depth > 256 { return Err(HL_RUNTIME_RESOURCE_LIMIT); }
+    match value.tag {
+        HL_VALUE_NUMBER if value.flags == 0 => write!(output, "Number({:?})", f64::from_bits(value.payload)).map_err(|_| HL_RUNTIME_OUT_OF_MEMORY)?,
+        HL_VALUE_BOOL if value.flags == 0 && value.payload <= 1 => write!(output, "Bool({})", value.payload == 1).map_err(|_| HL_RUNTIME_OUT_OF_MEMORY)?,
+        HL_VALUE_STRING => {
+            let bytes = string_bytes(context, &value)?;
+            let text = core::str::from_utf8(bytes).map_err(|_| HL_RUNTIME_INVALID_UTF8)?;
+            write!(output, "String({:?})", text).map_err(|_| HL_RUNTIME_OUT_OF_MEMORY)?;
+        }
+        HL_VALUE_ARRAY => {
+            if value.flags != 0 || value.payload == 0 { return Err(HL_RUNTIME_MALFORMED_VALUE); }
+            let index = usize::try_from(value.payload - 1).map_err(|_| HL_RUNTIME_MALFORMED_VALUE)?;
+            let items = context.arrays.get(index).ok_or(HL_RUNTIME_MALFORMED_VALUE)?;
+            output.push_str("Array([");
+            for (position, item) in items.iter().enumerate() {
+                if position != 0 { output.push_str(", "); }
+                append_debug_value(context, *item, depth + 1, output)?;
+                if output.len() > HL_RUNTIME_MAX_OUTPUT_BYTES { return Err(HL_RUNTIME_RESOURCE_LIMIT); }
+            }
+            output.push_str("])");
+        }
+        HL_VALUE_MAP => {
+            let entries = map_entries(context, &value)?;
+            output.push_str("Map([");
+            for (position, (key, item)) in entries.iter().enumerate() {
+                if position != 0 { output.push_str(", "); }
+                output.push('(');
+                append_debug_value(context, *key, depth + 1, output)?;
+                output.push_str(", ");
+                append_debug_value(context, *item, depth + 1, output)?;
+                output.push(')');
+                if output.len() > HL_RUNTIME_MAX_OUTPUT_BYTES { return Err(HL_RUNTIME_RESOURCE_LIMIT); }
+            }
+            output.push_str("])");
+        }
+        HL_VALUE_NUMBER | HL_VALUE_BOOL => return Err(HL_RUNTIME_MALFORMED_VALUE),
+        _ => return Err(HL_RUNTIME_UNSUPPORTED_TAG),
+    }
+    if output.len() > HL_RUNTIME_MAX_OUTPUT_BYTES { return Err(HL_RUNTIME_RESOURCE_LIMIT); }
+    Ok(())
+}
+
 /// Append one value using the same scalar/string formatting as Evaluator::eval_print.
 /// Aggregate formatting is deliberately added only after its recursive representation
 /// has been specified and parity-tested.
@@ -358,16 +402,19 @@ pub extern "C" fn hl_cranelift_print(
     if context.error_code != HL_RUNTIME_OK { return context.error_code; }
     let value = unsafe { *value };
     let mut rendered = match value.tag {
-        HL_VALUE_NUMBER if value.flags == 0 =>
-            format!("{}", f64::from_bits(value.payload)).into_bytes(),
+        HL_VALUE_NUMBER if value.flags == 0 => format!("{}", f64::from_bits(value.payload)).into_bytes(),
         HL_VALUE_BOOL if value.flags == 0 && value.payload <= 1 =>
             if value.payload == 1 { b"true".to_vec() } else { b"false".to_vec() },
         HL_VALUE_STRING => match string_bytes(context, &value) {
             Ok(bytes) => bytes.to_vec(),
             Err(status) => return status,
         },
-        HL_VALUE_BOOL => return HL_RUNTIME_MALFORMED_VALUE,
-        HL_VALUE_NUMBER => return HL_RUNTIME_MALFORMED_VALUE,
+        HL_VALUE_ARRAY | HL_VALUE_MAP => {
+            let mut debug = String::new();
+            if let Err(status) = append_debug_value(context, value, 0, &mut debug) { return status; }
+            debug.into_bytes()
+        }
+        HL_VALUE_BOOL | HL_VALUE_NUMBER => return HL_RUNTIME_MALFORMED_VALUE,
         _ => return HL_RUNTIME_UNSUPPORTED_TAG,
     };
     let required = rendered.len().checked_add(1).ok_or(HL_RUNTIME_INVALID_LIMIT);

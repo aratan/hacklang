@@ -342,7 +342,11 @@ mod tests {
         }
         for entry in HELPERS.iter().filter(|entry| entry.effects.allocates && !entry.effects.may_collect) {
             assert_eq!(entry.effects.roots, RootEffect::None);
-            assert_eq!(entry.failure, FailureMode::StatusWithoutOutputMutation);
+            if entry.symbol == "hl_cranelift_io_read_line" {
+                assert_eq!(entry.failure, FailureMode::StatusWithContextDiagnostic);
+            } else {
+                assert_eq!(entry.failure, FailureMode::StatusWithoutOutputMutation);
+            }
             assert_eq!(entry.phase, HelperPhase::ImplementedInRuntime);
         }
     }

@@ -356,7 +356,7 @@ mod tests {
         }
         for entry in HELPERS.iter().filter(|entry| entry.effects.allocates && !entry.effects.may_collect) {
             assert_eq!(entry.effects.roots, RootEffect::None);
-            if entry.symbol == "hl_cranelift_io_read_line" {
+            if matches!(entry.symbol, "hl_cranelift_io_read_line" | "hl_cranelift_fs_read") {
                 assert_eq!(entry.failure, FailureMode::StatusWithContextDiagnostic);
             } else {
                 assert_eq!(entry.failure, FailureMode::StatusWithoutOutputMutation);
@@ -371,7 +371,11 @@ mod tests {
             assert!(!entry.effects.allocates);
             assert!(!entry.effects.may_collect);
             assert_eq!(entry.effects.roots, RootEffect::None);
-            assert_eq!(entry.failure, FailureMode::StatusWithoutOutputMutation);
+            if entry.symbol == "hl_cranelift_fs_write" {
+                assert_eq!(entry.failure, FailureMode::StatusWithContextDiagnostic);
+            } else {
+                assert_eq!(entry.failure, FailureMode::StatusWithoutOutputMutation);
+            }
         }
     }
 

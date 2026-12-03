@@ -111,3 +111,8 @@ The entrypoint shares the function object's runtime context and imported helper 
 Runtime-helper import detection must inspect both `Program.statements` and function bodies: top-level aggregate expressions execute inside `hl_entry`, not inside a generated function. This is covered by the module-aggregate integration test, which links the emitted object against the standalone runtime and compares its result with the interpreter.
 
 The entrypoint currently returns a numeric result and does not yet implement `print`, `io_read_line`, `fs_read`, or `fs_write`. These require an explicit output/builtin ABI and reuse of the established builtin contracts; they must not be silently treated as supported. Cranelift remains experimental and is not connected to `hl build`. The C backend remains the product backend until the full HIR, runtime, linking and no-C toolchain gates pass.
+
+
+## Output buffer ABI (implemented, lowering pending)
+
+The standalone runtime exports `hl_cranelift_print(context, value)`, `hl_cranelift_context_output_copy(context, out_bytes, capacity, out_length)` and `hl_cranelift_context_output_clear(context)`. Output is buffered per execution context and capped at 1 MiB. `print` currently formats Number with Rust's default `f64` display, Bool as `true`/`false`, and String as its exact UTF-8 bytes, followed by one LF byte. Embedded NUL bytes in strings are preserved. The C header and runtime-helper manifest now declare these symbols, and the C ABI smoke test exercises scalar/string output, byte-exact extraction and clearing. This does **not** mean HIR `StmtKind::Print` is lowered yet: `cranelift_control` still rejects it, and native differential output tests remain pending.

@@ -1310,7 +1310,7 @@ pub fn emit_function_object(
             let runtime_context = parameters[0];
             let function_return_type = returns[&function.id];
             let aggregate_return = matches!(function_return_type, ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String | ValueType::MapNumber | ValueType::MapBool | ValueType::MapString);
-            let return_output_pointer = aggregate_return.then_some(parameters[1]);
+            let return_output_pointer = if aggregate_return { Some(parameters[1]) } else { None };
             let mut values = Values::new();
             let mut cell_ptrs = HashMap::new();
             // Materialize the frame slots assigned by FunctionActivationPlan.

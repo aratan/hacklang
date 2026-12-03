@@ -107,6 +107,44 @@ fn infer_expression_type(
         ExprKind::Number(value) if value.is_finite() => Some(ValueType::Number),
         ExprKind::Number(_) => return Err("NaN e infinito no están soportados en funciones Cranelift".into()),
         ExprKind::Bool(_) => Some(ValueType::Bool),
+        ExprKind::Array(items) => {
+            let mut element_type = None;
+            for item in items {
+                let item_type = match item.kind {
+                    ExprKind::Number(value) if value.is_finite() => ValueType::Number,
+                    ExprKind::Number(_) => return Err("NaN e infinito no están soportados en arrays Cranelift".into()),
+                    ExprKind::Bool(_) => ValueType::Bool,
+                    _ => return Err("Los arrays locales Cranelift admiten inicialmente literales homogéneos number/bool".into()),
+                };
+                if element_type.is_some_and(|previous| previous != item_type) {
+                    return Err("Los arrays locales Cranelift deben ser homogéneos".into());
+                }
+                element_type = Some(item_type);
+            }
+            Some(match element_type.unwrap_or(ValueType::Number) {
+                ValueType::Number => ValueType::ArrayNumber,
+                ValueType::Bool => ValueType::ArrayBool,
+                _ => unreachable!(),
+            })
+        }
+        ExprKind::Length(target) => {
+            let target_type = infer_expression_type(target, values, bindings, returns)?;
+            if !matches!(target_type, Some(ValueType::ArrayNumber | ValueType::ArrayBool)) {
+                return Err("len() en funciones Cranelift requiere un array local number/bool".into());
+            }
+            Some(ValueType::Number)
+        }
+        ExprKind::Index { target, index } => {
+            let target_type = infer_expression_type(target, values, bindings, returns)?;
+            if infer_expression_type(index, values, bindings, returns)? != Some(ValueType::Number) {
+                return Err("El índice de array Cranelift debe ser number".into());
+            }
+            match target_type {
+                Some(ValueType::ArrayNumber) => Some(ValueType::Number),
+                Some(ValueType::ArrayBool) => Some(ValueType::Bool),
+                _ => return Err("La indexación requiere un array local number/bool".into()),
+            }
+        }
         ExprKind::Read(binding) => values.get(binding).copied(),
         ExprKind::Binary { op, left, right } => {
             let left = infer_expression_type(left, values, bindings, returns)?;
@@ -116,13 +154,13 @@ fn infer_expression_type(
             }
             match op {
                 BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => {
-                    if left == Some(ValueType::Bool) || right == Some(ValueType::Bool) {
+                    if left.is_some_and(|ty| ty != ValueType::Number) || right.is_some_and(|ty| ty != ValueType::Number) {
                         return Err("La aritmética de funciones Cranelift requiere number".into());
                     }
                     Some(ValueType::Number)
                 }
                 BinaryOp::Less | BinaryOp::Greater | BinaryOp::Equal | BinaryOp::NotEqual => {
-                    if left == Some(ValueType::Bool) || right == Some(ValueType::Bool) {
+                    if left.is_some_and(|ty| ty != ValueType::Number) || right.is_some_and(|ty| ty != ValueType::Number) {
                         return Err("Las comparaciones de funciones Cranelift requieren number".into());
                     }
                     Some(ValueType::Bool)
@@ -240,6 +278,9 @@ fn infer_return_types(
         if !changed { break; }
     }
     for function in &program.functions {
+        if returns.get(&function.id).is_some_and(|ty| matches!(ty, ValueType::ArrayNumber | ValueType::ArrayBool)) {
+            return Err(format!("FunctionId {} no puede devolver arrays todavía; los arrays locales sí están soportados", function.id.0));
+        }
         if !returns.contains_key(&function.id) {
             return Err(format!("No se pudo inferir el tipo de retorno de FunctionId {}", function.id.0));
         }

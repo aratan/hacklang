@@ -568,12 +568,9 @@ fn lower_index_assignment(
 
 fn emit_function_return(
     builder: &mut FunctionBuilder<'_>,
-    runtime_context: cranelift_codegen::ir::Value,
     value: TypedValue,
     expected_type: ValueType,
     output_pointer: Option<cranelift_codegen::ir::Value>,
-    helpers: Option<&RuntimeFunctionRefs>,
-    pointer_type: cranelift_codegen::ir::Type,
 ) -> Result<(), String> {
     if value.ty != expected_type {
         return Err("El valor devuelto no coincide con el tipo inferido de la función".into());
@@ -583,25 +580,11 @@ fn emit_function_return(
         ValueType::MapNumber | ValueType::MapBool | ValueType::MapString
     ) {
         let output = output_pointer.ok_or_else(|| "Falta el out-slot oculto para retorno agregado".to_string())?;
-        let helpers = helpers.ok_or_else(|| "Runtime Cranelift de agregados no declarado".to_string())?;
-        match expected_type {
-            ValueType::ArrayNumber | ValueType::ArrayBool => {
-                let call = builder.ins().call(helpers.array_clone, &[runtime_context, value.value, output]);
-                let status = builder.inst_results(call)[0];
-                record_runtime_status(builder, runtime_context, status, helpers);
-            }
-            ValueType::MapNumber | ValueType::MapBool | ValueType::MapString => {
-                let call = builder.ins().call(helpers.map_clone, &[runtime_context, value.value, output]);
-                let status = builder.inst_results(call)[0];
-                record_runtime_status(builder, runtime_context, status, helpers);
-            }
-            ValueType::String => {
-                for (offset, ty) in [(0, types::I32), (4, types::I32), (8, types::I64)] {
-                    let part = builder.ins().load(ty, MemFlagsData::new(), value.value, offset);
-                    builder.ins().store(MemFlagsData::new(), part, output, offset);
-                }
-            }
-            _ => unreachable!(),
+        // Aggregate expressions already have value-copy semantics: Read clones arrays/maps,
+        // literals and calls create fresh handles, and strings are immutable.
+        for (offset, ty) in [(0, types::I32), (4, types::I32), (8, types::I64)] {
+            let part = builder.ins().load(ty, MemFlagsData::new(), value.value, offset);
+            builder.ins().store(MemFlagsData::new(), part, output, offset);
         }
         builder.ins().f64const(0.0)
     } else {
@@ -620,7 +603,6 @@ fn emit_function_return(
             _ => return Err("Tipo de retorno Cranelift no soportado".into()),
         }
     };
-    let _ = pointer_type;
     builder.ins().return_(&[result]);
     Ok(())
 }
@@ -1493,10 +1475,7 @@ pub fn emit_function_object(
                         )
                     };
                     let mut return_value = |builder: &mut FunctionBuilder<'_>, value: TypedValue| {
-                        emit_function_return(
-                            builder, runtime_context, value, function_return_type,
-                            return_output_pointer, runtime_helpers.as_ref(), pointer_type
-                        )
+                        emit_function_return(builder, value, function_return_type, return_output_pointer)
                     };
                     let reachable = lower_statements_with(
                         &mut builder, &function.body.statements, &mut values, &mut loops,
@@ -1513,10 +1492,7 @@ pub fn emit_function_object(
                 }
             };
             if let Some(result) = result {
-                emit_function_return(
-                    &mut builder, runtime_context, result, function_return_type,
-                    return_output_pointer, runtime_helpers.as_ref(), pointer_type
-                )?;
+                emit_function_return(&mut builder, result, function_return_type, return_output_pointer)?;
             }
             builder.finalize(target);
         }

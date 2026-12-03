@@ -1734,9 +1734,9 @@ pub fn emit_function_object(
 
 
     // Compile the module-level body into the same object as its statically
-    // declared functions. This first entrypoint deliberately supports scalar
-    // bindings/calls only; aggregate module storage and I/O need separate ABI
-    // contracts and are rejected by the callbacks below.
+    // declared functions. Module aggregates reuse the exact runtime helpers and
+    // value-copy rules already used by function activations. I/O remains a
+    // separate builtin/output contract and is intentionally not implemented here.
     let mut entry_signature = module.make_signature();
     entry_signature.params.push(AbiParam::new(pointer_type)); // HlCraneliftContext*
     entry_signature.returns.push(AbiParam::new(types::F64));
@@ -1781,20 +1781,60 @@ pub fn emit_function_object(
                 runtime_helpers.as_ref(), pointer_type
             )
         };
-        let mut write_binding = |_builder: &mut FunctionBuilder<'_>, binding: BindingId, lowered: TypedValue, values: &mut Values| {
-            if !matches!(lowered.ty, ValueType::Number | ValueType::Bool) {
-                return Err("El entrypoint Cranelift inicial solo admite bindings escalares; agregados de módulo aún no soportados".into());
-            }
+        let mut write_binding = |builder: &mut FunctionBuilder<'_>, binding: BindingId, lowered: TypedValue, values: &mut Values| {
             if let Some(previous) = values.get(&binding) {
                 if previous.ty != lowered.ty {
                     return Err("Cambio de tipo en binding de módulo Cranelift".into());
                 }
             }
-            values.insert(binding, lowered);
+            if matches!(lowered.ty,
+                ValueType::ArrayNumber | ValueType::ArrayBool |
+                ValueType::MapNumber | ValueType::MapBool | ValueType::MapString |
+                ValueType::String
+            ) {
+                let helpers = runtime_helpers.as_ref()
+                    .ok_or_else(|| "Runtime Cranelift de agregados no declarado".to_string())?;
+                let destination = if let Some(previous) = values.get(&binding) {
+                    previous.value
+                } else {
+                    let slot = builder.create_sized_stack_slot(StackSlotData::new(
+                        StackSlotKind::ExplicitSlot, 16, 3,
+                    ));
+                    builder.ins().stack_addr(pointer_type, slot, 0)
+                };
+                let stored = match lowered.ty {
+                    ValueType::ArrayNumber | ValueType::ArrayBool =>
+                        clone_array_value(builder, runtime_context, lowered.value, lowered.ty, helpers, pointer_type),
+                    ValueType::MapNumber | ValueType::MapBool | ValueType::MapString =>
+                        clone_map_value(builder, runtime_context, lowered.value, lowered.ty, helpers, pointer_type),
+                    ValueType::String => {
+                        for (offset, ty) in [(0, types::I32), (4, types::I32), (8, types::I64)] {
+                            let part = builder.ins().load(ty, MemFlagsData::new(), lowered.value, offset);
+                            builder.ins().store(MemFlagsData::new(), part, destination, offset);
+                        }
+                        values.insert(binding, TypedValue { value: destination, ty: lowered.ty });
+                        return Ok(());
+                    }
+                    _ => unreachable!(),
+                };
+                for (offset, ty) in [(0, types::I32), (4, types::I32), (8, types::I64)] {
+                    let part = builder.ins().load(ty, MemFlagsData::new(), stored.value, offset);
+                    builder.ins().store(MemFlagsData::new(), part, destination, offset);
+                }
+                values.insert(binding, TypedValue { value: destination, ty: lowered.ty });
+            } else {
+                values.insert(binding, lowered);
+            }
             Ok(())
         };
-        let mut write_index = |_builder: &mut FunctionBuilder<'_>, _binding: BindingId, _indices: &[Expression], _value: &Expression, _values: &mut Values| {
-            Err("La asignación indexada en el ámbito de módulo aún no está soportada por Cranelift".into())
+        let mut write_index = |builder: &mut FunctionBuilder<'_>, binding: BindingId, indices: &[Expression], value: &Expression, values: &mut Values| {
+            let helpers = runtime_helpers.as_ref()
+                .ok_or_else(|| "Runtime Cranelift de agregados no declarado".to_string())?;
+            lower_index_assignment(
+                builder, runtime_context, binding, indices, value, values,
+                &bindings, &returns, &parameter_types, &local_function_refs, &arities, &cell_ptrs,
+                &function_captures, helpers, pointer_type
+            )
         };
         let mut return_value = |builder: &mut FunctionBuilder<'_>, value: TypedValue| {
             if value.ty != ValueType::Number {

@@ -1995,6 +1995,7 @@ mod tests {
 
 
     #[test]
+    #[ignore = "requires the standalone Cranelift runtime; invoked explicitly by CI"]
     fn module_entrypoint_calls_numeric_and_boolean_functions() {
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         {
@@ -2026,13 +2027,24 @@ mod tests {
                 std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)
             ));
             emit_function_object(&program, &plan, &object).expect("emit module and functions");
+            let runtime_dir = std::env::current_dir()
+                .expect("repository working directory")
+                .join("target/cranelift-runtime/release");
+            let runtime = runtime_dir.join("libhacklang_cranelift_runtime.so");
+            assert!(runtime.is_file(), "standalone runtime was not built: {}", runtime.display());
             let shared = object.with_extension("so");
-            let link = Command::new("cc")
-                .args(["-shared", "-o"])
+            let link = Command::new("ld")
+                .arg("-shared")
+                .arg("-o")
                 .arg(&shared)
                 .arg(&object)
+                .arg("-L")
+                .arg(&runtime_dir)
+                .arg("-lhacklang_cranelift_runtime")
+                .arg("-rpath")
+                .arg(&runtime_dir)
                 .output()
-                .expect("link Cranelift module object");
+                .expect("link Cranelift module object against standalone runtime");
             assert!(link.status.success(), "link failed: {}", String::from_utf8_lossy(&link.stderr));
 
             #[link(name = "dl")]

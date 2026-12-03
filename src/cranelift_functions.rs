@@ -1022,6 +1022,7 @@ fn record_statement_parameter_constraints(
 fn infer_function_parameter_types(
     program: &Program,
     bindings: &HashMap<BindingId, FunctionId>,
+    returns: &HashMap<FunctionId, ValueType>,
 ) -> Result<HashMap<FunctionId, Vec<ValueType>>, String> {
     let mut inferred: HashMap<FunctionId, Vec<Option<ValueType>>> = program.functions.iter()
         .map(|function| (function.id, vec![None; function.params.len()]))
@@ -1041,7 +1042,7 @@ fn infer_function_parameter_types(
                 values.entry(capture.binding).or_insert(ValueType::Number);
             }
             record_statement_parameter_constraints(
-                &function.body.statements, &mut values, bindings, &HashMap::new(), &mut constraints
+                &function.body.statements, &mut values, bindings, returns, &mut constraints
             )?;
             if let Some(expression) = &function.body.expression {
                 record_call_parameter_constraints(expression, &values, bindings, &HashMap::new(), &mut constraints)?;
@@ -1359,8 +1360,21 @@ pub fn emit_function_object(
 ) -> Result<(), String> {
     memory::validate_function_activation_plan(program, memory)?;
     let bindings = static_function_bindings(program);
-    let parameter_types = infer_function_parameter_types(program, &bindings)?;
-    let returns = infer_return_types(program, &bindings, &parameter_types)?;
+    // Parameter types and return types depend on each other across call chains.
+    // Resolve them together so aggregate returns flow through forwarding
+    // functions before their downstream parameters are assigned a fallback.
+    let mut parameter_types = HashMap::new();
+    let mut returns = HashMap::new();
+    for _ in 0..=program.functions.len().saturating_mul(2).max(1) {
+        let next_parameters = infer_function_parameter_types(program, &bindings, &returns)?;
+        let next_returns = infer_return_types(program, &bindings, &next_parameters)?;
+        let stable = next_parameters == parameter_types && next_returns == returns;
+        parameter_types = next_parameters;
+        returns = next_returns;
+        if stable {
+            break;
+        }
+    }
     let arities: HashMap<_, _> = program.functions.iter()
         .map(|function| (function.id, function.params.len())).collect();
 

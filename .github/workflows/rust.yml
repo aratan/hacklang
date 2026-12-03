@@ -349,6 +349,8 @@ jobs:
               -pthread) args+=("-lpthread") ;;
               -rdynamic) args+=("--export-dynamic") ;;
               -fuse-ld=*) ;;
+              -B*) ;;
+              -nodefaultlibs) ;;
               *) args+=("$arg") ;;
             esac
           done

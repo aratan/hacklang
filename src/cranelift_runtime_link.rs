@@ -494,7 +494,7 @@ mod tests {
     #[test]
     #[ignore = "requires the standalone Cranelift runtime; invoked explicitly by CI"]
     fn generated_function_executes_local_aggregates_and_propagates_runtime_errors() {
-        use crate::{hir, lexer::Lexer, memory, parser::Parser};
+        use crate::{evaluador::{Evaluator, Value}, hir, lexer::Lexer, memory, parser::Parser};
 
         fn emit(source: &str, object: &Path) -> crate::hir::Program {
             let mut lexer = Lexer::new(source.to_string());

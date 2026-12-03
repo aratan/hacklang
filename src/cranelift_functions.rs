@@ -1058,9 +1058,33 @@ fn lower_expression_with_calls(
             if args.len() != expected_arity {
                 return Err(format!("La función esperaba {} argumentos y recibió {}", expected_arity, args.len()));
             }
-            let mut lowered_args = Vec::with_capacity(1 + args.len() + function_captures.get(&target).map_or(0, Vec::len));
+            let aggregate_return = matches!(target_return,
+                ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String |
+                ValueType::MapNumber | ValueType::MapBool | ValueType::MapString
+            );
+            let mut lowered_args = Vec::with_capacity(2 + args.len() + function_captures.get(&target).map_or(0, Vec::len));
             // Every generated function shares the caller's runtime context.
             lowered_args.push(runtime_context);
+            let return_output = if aggregate_return {
+                let slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+                let output = builder.ins().stack_addr(pointer_type, slot, 0);
+                let tag = match target_return {
+                    ValueType::String => 3,
+                    ValueType::ArrayNumber | ValueType::ArrayBool => 4,
+                    ValueType::MapNumber | ValueType::MapBool | ValueType::MapString => 5,
+                    _ => unreachable!(),
+                };
+                let tag_value = builder.ins().iconst(types::I32, tag);
+                builder.ins().store(MemFlagsData::new(), tag_value, output, 0);
+                let flags = builder.ins().iconst(types::I32, 0);
+                builder.ins().store(MemFlagsData::new(), flags, output, 4);
+                let payload = builder.ins().iconst(types::I64, 0);
+                builder.ins().store(MemFlagsData::new(), payload, output, 8);
+                lowered_args.push(output);
+                Some(output)
+            } else {
+                None
+            };
             for captured in function_captures.get(&target).into_iter().flatten() {
                 let pointer = cell_ptrs.get(captured).copied().ok_or_else(|| format!(
                     "FunctionId {} requiere la celda compartida de BindingId {}",
@@ -1079,7 +1103,9 @@ fn lower_expression_with_calls(
             let raw = builder.inst_results(call)[0];
             match target_return {
                 ValueType::Number => Ok(TypedValue { value: raw, ty: ValueType::Number }),
-                ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String | ValueType::MapNumber | ValueType::MapBool | ValueType::MapString => Err("Las funciones Cranelift todavía no admiten retornos agregados".into()),
+                ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String | ValueType::MapNumber | ValueType::MapBool | ValueType::MapString => {
+                    Ok(TypedValue { value: return_output.ok_or_else(|| "Falta el out-slot del retorno agregado".to_string())?, ty: target_return })
+                }
                 ValueType::Bool => {
                     let zero = builder.ins().f64const(0.0);
                     let predicate = builder.ins().fcmp(FloatCC::NotEqual, raw, zero);

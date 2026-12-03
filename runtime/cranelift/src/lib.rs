@@ -5,3 +5,61 @@
 mod runtime_value;
 
 pub use runtime_value::*;
+
+#[cfg(test)]
+mod runtime_contract_tests {
+    use super::*;
+
+    #[test]
+    fn duplicate_map_keys_update_only_the_first_entry() {
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(100, 4096, &mut context), HL_RUNTIME_OK);
+
+        let key_bytes = b"duplicate";
+        let mut key = HlCraneliftValue::boolean(false);
+        assert_eq!(
+            hl_cranelift_string_new(context, key_bytes.as_ptr(), key_bytes.len(), &mut key),
+            HL_RUNTIME_OK
+        );
+
+        let entries = [
+            HlCraneliftMapEntry { key, value: HlCraneliftValue::number(1.0) },
+            HlCraneliftMapEntry { key, value: HlCraneliftValue::number(2.0) },
+        ];
+        let mut map = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_map_new(context, entries.as_ptr(), entries.len(), &mut map), HL_RUNTIME_OK);
+
+        let replacement = HlCraneliftValue::number(9.0);
+        assert_eq!(hl_cranelift_map_set(context, &map, &key, &replacement), HL_RUNTIME_OK);
+
+        let mut length = 0usize;
+        assert_eq!(hl_cranelift_map_len(context, &map, &mut length), HL_RUNTIME_OK);
+        assert_eq!(length, 2, "updating a duplicate key must not append or remove entries");
+
+        let mut first_match = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_map_get(context, &map, &key, &mut first_match), HL_RUNTIME_OK);
+        assert_eq!(first_match.as_number(), Some(9.0));
+
+        assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
+    }
+
+    #[test]
+    fn empty_map_and_array_are_truthy_like_the_interpreter() {
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(100, 4096, &mut context), HL_RUNTIME_OK);
+
+        let mut array = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_array_new(context, core::ptr::null(), 0, &mut array), HL_RUNTIME_OK);
+        let mut map = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_map_new(context, core::ptr::null(), 0, &mut map), HL_RUNTIME_OK);
+
+        let mut array_truthy = 0u8;
+        let mut map_truthy = 0u8;
+        assert_eq!(hl_cranelift_array_truthy(context, &array, &mut array_truthy), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_map_truthy(context, &map, &mut map_truthy), HL_RUNTIME_OK);
+        assert_eq!(array_truthy, 1);
+        assert_eq!(map_truthy, 1);
+
+        assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
+    }
+}

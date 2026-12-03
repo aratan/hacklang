@@ -1544,7 +1544,7 @@ mod tests {
         let mut output = [0u8; 64];
         let mut length = 0usize;
         assert_eq!(hl_cranelift_context_output_copy(context, output.as_mut_ptr(), output.len(), &mut length), HL_RUNTIME_OK);
-        assert_eq!(&output[..length], "12.5\\nfalse\\naé🙂\\n".as_bytes());
+        assert_eq!(&output[..length], "12.5\nfalse\naé🙂\n".as_bytes());
         assert_eq!(hl_cranelift_context_output_clear(context), HL_RUNTIME_OK);
         assert_eq!(hl_cranelift_context_output_copy(context, output.as_mut_ptr(), output.len(), &mut length), HL_RUNTIME_OK);
         assert_eq!(length, 0);

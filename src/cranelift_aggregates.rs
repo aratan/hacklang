@@ -1,9 +1,10 @@
 //! Minimal HIR aggregate lowering for Cranelift.
 //!
-//! First vertical slice: `Length(Array(Number|Bool literals))`. The generated
-//! entry receives the opaque runtime context and a caller-owned usize output
-//! slot, returns the runtime status unchanged, and never fabricates a length.
-//! This remains an isolated object emitter, not a CLI backend.
+//! Initial vertical slices: `Length(Array(Number|Bool literals))` and
+//! `Length(String(literal))`. Generated entries receive the opaque runtime
+//! context and a caller-owned usize output slot, return runtime status codes
+//! unchanged, and never fabricate a length. These remain isolated emitters,
+//! not a CLI backend.
 
 use std::path::Path;
 

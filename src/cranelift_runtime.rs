@@ -110,7 +110,7 @@ pub const HELPERS: &[RuntimeHelper] = &[
         symbol: "hl_cranelift_print",
         signature: "i32(HlCraneliftContext *context, const HlCraneliftValue *value)",
         effects: CONTEXT_MUTATING,
-        failure: FailureMode::StatusWithContextDiagnostic,
+        failure: FailureMode::StatusWithoutOutputMutation,
         phase: HelperPhase::ImplementedInRuntime,
     },
     RuntimeHelper {

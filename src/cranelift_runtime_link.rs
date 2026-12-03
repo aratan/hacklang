@@ -809,7 +809,7 @@ mod tests {
         assert_eq!(array_parameter_actual, array_parameter_expected,
             "array parameters must be copied into activation slots");
 
-        let map_parameter_source = "let consume = |items| (return len(items) + items[\\"x\\"];); let caller = |n| consume(@(\\"x\\": 10)) + n; let expected = caller(1);";
+        let map_parameter_source = "let consume = |items| (return len(items) + items[\"x\"];); let caller = |n| consume(@(\"x\": 10)) + n; let expected = caller(1);";
         let map_parameter_expected = interpret_number(map_parameter_source, "expected");
         let (map_parameter_actual, map_parameter_error) = run_generated_function(
             map_parameter_source, 1, 1.0, &runtime_dir, &stem, "map-parameter"
@@ -818,7 +818,7 @@ mod tests {
         assert_eq!(map_parameter_actual, map_parameter_expected,
             "map parameters must preserve the existing runtime value semantics");
 
-        let string_parameter_source = "let consume = |text| (return len(text) + len(text[1]);); let caller = |n| consume(\\"aé🙂\\") + n; let expected = caller(1);";
+        let string_parameter_source = "let consume = |text| (return len(text) + len(text[1]);); let caller = |n| consume(\"aé🙂\") + n; let expected = caller(1);";
         let string_parameter_expected = interpret_number(string_parameter_source, "expected");
         let (string_parameter_actual, string_parameter_error) = run_generated_function(
             string_parameter_source, 1, 1.0, &runtime_dir, &stem, "string-parameter"

@@ -29,7 +29,9 @@ enum {
     HL_RUNTIME_INVALID_UTF8 = 9,
     HL_RUNTIME_INVALID_INDEX = 10,
     HL_RUNTIME_OUT_OF_BOUNDS = 11,
-    HL_RUNTIME_KEY_NOT_FOUND = 12
+    HL_RUNTIME_KEY_NOT_FOUND = 12,
+    HL_RUNTIME_END_OF_INPUT = 13,
+    HL_RUNTIME_IO_ERROR = 14
 };
 
 typedef struct HlCraneliftContext HlCraneliftContext;
@@ -59,6 +61,10 @@ int32_t hl_cranelift_context_last_error(
 int32_t hl_cranelift_print(
     HlCraneliftContext *context,
     const HlCraneliftValue *value
+);
+int32_t hl_cranelift_io_read_line(
+    HlCraneliftContext *context,
+    HlCraneliftValue *out_value
 );
 int32_t hl_cranelift_context_output_copy(
     const HlCraneliftContext *context,

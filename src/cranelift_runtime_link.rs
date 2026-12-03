@@ -508,6 +508,19 @@ mod tests {
             program
         }
 
+        fn interpret_number(source: &str, variable: &str) -> f64 {
+            let mut lexer = Lexer::new(source.to_string());
+            let tokens = lexer.tokenize().expect("tokenize differential source");
+            let mut parser = Parser::new(tokens);
+            let ast = parser.parse_program().expect("parse differential source");
+            let mut evaluator = Evaluator::new();
+            evaluator.evaluate(&ast).expect("evaluate interpreter reference");
+            match evaluator.get_var(variable) {
+                Some(Value::Number(value)) => *value,
+                other => panic!("interpreter variable {variable} is not a number: {other:?}"),
+            }
+        }
+
         fn link_object(object: &Path, shared: &Path, runtime_dir: &Path) {
             let link = Command::new("ld")
                 .arg("-shared").arg("-o").arg(shared).arg(object)
@@ -523,7 +536,7 @@ mod tests {
         let stem = format!("hacklang-cranelift-function-arrays-{}", std::process::id());
 
         // The second binding exercises the runtime's deep-copy array helper.
-        let source = "let inspect = |n| (let values = [10, 20, 30]; let copied = values; copied[2 - 1] = 99; return values[2 - 1] + copied[2 - 1] + len(values) + n;); let caller = |n| inspect(n) + 1;";
+        let source = "let inspect = |n| (let values = [10, 20, 30]; let copied = values; copied[2 - 1] = 99; return values[2 - 1] + copied[2 - 1] + len(values) + n;); let caller = |n| inspect(n) + 1; let expected = caller(1); let expected_again = caller(5);";
         let object = std::env::temp_dir().join(format!("{stem}.o"));
         let shared = std::env::temp_dir().join(format!("{stem}.so"));
         let program = emit(source, &object);
@@ -540,8 +553,10 @@ mod tests {
             unsafe { std::mem::transmute(address) };
         let mut context = core::ptr::null_mut();
         assert_eq!(hl_cranelift_context_create(1000, 16384, &mut context), 0);
-        assert_eq!(function(context, 1.0), 124.0, "array_set must mutate the copied array and the caller must forward the context");
-        assert_eq!(function(context, 5.0), 128.0, "each invocation must have an independent activation");
+        let expected = interpret_number(source, "expected");
+        let expected_again = interpret_number(source, "expected_again");
+        assert_eq!(function(context, 1.0), expected, "Cranelift array mutation must match the interpreter");
+        assert_eq!(function(context, 5.0), expected_again, "repeated activations must match the interpreter");
         let mut message = [0u8; 128];
         let mut message_length = 0usize;
         let mut error_code = -1i32;
@@ -578,7 +593,7 @@ mod tests {
 
         // UTF-8 strings are immutable context-owned values; copies preserve the handle,
         // while indexing returns a new one-character string by Unicode scalar.
-        let string_source = "let inspect = |n| (let text = \"aé🙂\"; let copy = text; return len(copy) + len(text[1]) + n;); let caller = |n| inspect(n) + 1;";
+        let string_source = "let inspect = |n| (let text = \"aé🙂\"; let copy = text; return len(copy) + len(text[1]) + n;); let caller = |n| inspect(n) + 1; let expected = caller(1);";
         let string_object = std::env::temp_dir().join(format!("{stem}-string.o"));
         let string_shared = std::env::temp_dir().join(format!("{stem}-string.so"));
         let string_program = emit(string_source, &string_object);
@@ -594,8 +609,9 @@ mod tests {
             unsafe { std::mem::transmute(string_address) };
         let mut string_context = core::ptr::null_mut();
         assert_eq!(hl_cranelift_context_create(1000, 16384, &mut string_context), 0);
-        assert_eq!(string_function(string_context, 1.0), 6.0,
-            "UTF-8 length must count three Unicode scalars and string index must return one scalar");
+        let string_expected = interpret_number(string_source, "expected");
+        assert_eq!(string_function(string_context, 1.0), string_expected,
+            "UTF-8 string operations must match interpreter Unicode-scalar semantics");
         let mut string_message = [0u8; 128];
         let mut string_message_length = 0usize;
         let mut string_error_code = -1i32;
@@ -608,7 +624,7 @@ mod tests {
         std::fs::remove_file(&string_shared).expect("remove linked string function object");
 
         // Ordered maps preserve duplicate keys and first-match lookup semantics.
-        let map_source = "let inspect = |n| (let original = @(\"dup\": 10, \"dup\": 20); let copy = original; copy[\"dup\"] = 99; return original[\"dup\"] + copy[\"dup\"] + len(original) + n;); let caller = |n| inspect(n) + 1;";
+        let map_source = "let inspect = |n| (let original = @(\"dup\": 10, \"dup\": 20); let copy = original; copy[\"dup\"] = 99; return original[\"dup\"] + copy[\"dup\"] + len(original) + n;); let caller = |n| inspect(n) + 1; let expected = caller(1); let expected_again = caller(5);";
         let map_object = std::env::temp_dir().join(format!("{stem}-map.o"));
         let map_shared = std::env::temp_dir().join(format!("{stem}-map.so"));
         let map_program = emit(map_source, &map_object);
@@ -624,9 +640,11 @@ mod tests {
             unsafe { std::mem::transmute(map_address) };
         let mut map_context = core::ptr::null_mut();
         assert_eq!(hl_cranelift_context_create(1000, 16384, &mut map_context), 0);
-        assert_eq!(map_function(map_context, 1.0), 113.0,
-            "map lookup must return the first duplicate key and preserve map length");
-        assert_eq!(map_function(map_context, 5.0), 117.0);
+        let map_expected = interpret_number(map_source, "expected");
+        let map_expected_again = interpret_number(map_source, "expected_again");
+        assert_eq!(map_function(map_context, 1.0), map_expected,
+            "map copy and first-match mutation must match interpreter semantics");
+        assert_eq!(map_function(map_context, 5.0), map_expected_again);
         let mut map_message = [0u8; 128];
         let mut map_message_length = 0usize;
         let mut map_error_code = -1i32;
@@ -639,7 +657,7 @@ mod tests {
         std::fs::remove_file(&map_shared).expect("remove linked map function object");
 
         // Bool-valued maps feed native control-flow conditions.
-        let bool_map_source = "let check = |n| (let values = @(\"enabled\": true); if (values[\"enabled\"]) (return n + 1;); return n;);";
+        let bool_map_source = "let check = |n| (let values = @(\"enabled\": true); if (values[\"enabled\"]) (return n + 1;); return n;); let expected = check(4);";
         let bool_map_object = std::env::temp_dir().join(format!("{stem}-map-bool.o"));
         let bool_map_shared = std::env::temp_dir().join(format!("{stem}-map-bool.so"));
         let bool_map_program = emit(bool_map_source, &bool_map_object);
@@ -655,14 +673,14 @@ mod tests {
             unsafe { std::mem::transmute(bool_map_address) };
         let mut bool_map_context = core::ptr::null_mut();
         assert_eq!(hl_cranelift_context_create(1000, 16384, &mut bool_map_context), 0);
-        assert_eq!(bool_map_function(bool_map_context, 4.0), 5.0);
+        assert_eq!(bool_map_function(bool_map_context, 4.0), interpret_number(bool_map_source, "expected"));
         assert_eq!(hl_cranelift_context_destroy(bool_map_context), 0);
         assert_eq!(unsafe { dlclose(bool_map_handle) }, 0);
         std::fs::remove_file(&bool_map_object).expect("remove bool-valued map object");
         std::fs::remove_file(&bool_map_shared).expect("remove linked bool-valued map object");
 
         // String-valued maps return context-owned strings through map_get.
-        let string_map_source = "let check = |n| (let values = @(\"text\": \"aé\"); return len(values[\"text\"]) + n;);";
+        let string_map_source = "let check = |n| (let values = @(\"text\": \"aé\"); return len(values[\"text\"]) + n;); let expected = check(1);";
         let string_map_object = std::env::temp_dir().join(format!("{stem}-map-string.o"));
         let string_map_shared = std::env::temp_dir().join(format!("{stem}-map-string.so"));
         let string_map_program = emit(string_map_source, &string_map_object);
@@ -678,8 +696,8 @@ mod tests {
             unsafe { std::mem::transmute(string_map_address) };
         let mut string_map_context = core::ptr::null_mut();
         assert_eq!(hl_cranelift_context_create(1000, 16384, &mut string_map_context), 0);
-        assert_eq!(string_map_function(string_map_context, 1.0), 3.0,
-            "map_get must preserve UTF-8 string values and Unicode-scalar length");
+        assert_eq!(string_map_function(string_map_context, 1.0), interpret_number(string_map_source, "expected"),
+            "map_get string values must match interpreter Unicode-scalar semantics");
         assert_eq!(hl_cranelift_context_destroy(string_map_context), 0);
         assert_eq!(unsafe { dlclose(string_map_handle) }, 0);
         std::fs::remove_file(&string_map_object).expect("remove string-valued map object");

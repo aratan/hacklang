@@ -21,7 +21,6 @@ mod stdlib_fs;
 mod type_checker;
 mod formatter;
 mod native;
-mod cranelift_backend;
 mod cranelift_typed;
 mod cranelift_control;
 mod cranelift_functions;

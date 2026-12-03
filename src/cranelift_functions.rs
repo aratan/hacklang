@@ -26,6 +26,9 @@ struct RuntimeFunctionRefs {
     array_clone: cranelift_codegen::ir::FuncRef,
     array_len: cranelift_codegen::ir::FuncRef,
     array_get: cranelift_codegen::ir::FuncRef,
+    string_new: cranelift_codegen::ir::FuncRef,
+    string_len: cranelift_codegen::ir::FuncRef,
+    string_index: cranelift_codegen::ir::FuncRef,
     record_error: cranelift_codegen::ir::FuncRef,
 }
 
@@ -192,6 +195,99 @@ fn lower_array_index(
     Ok(TypedValue { value, ty: result_type })
 }
 
+
+
+fn lower_string_literal(
+    builder: &mut FunctionBuilder<'_>,
+    runtime_context: cranelift_codegen::ir::Value,
+    value: &str,
+    helpers: &RuntimeFunctionRefs,
+    pointer_type: cranelift_codegen::ir::Type,
+) -> Result<TypedValue, String> {
+    let bytes = value.as_bytes();
+    let output_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+    let output = builder.ins().stack_addr(pointer_type, output_slot, 0);
+    let tag = builder.ins().iconst(types::I32, 3);
+    builder.ins().store(MemFlagsData::new(), tag, output, 0);
+    let flags = builder.ins().iconst(types::I32, 0);
+    builder.ins().store(MemFlagsData::new(), flags, output, 4);
+    let payload = builder.ins().iconst(types::I64, 0);
+    builder.ins().store(MemFlagsData::new(), payload, output, 8);
+    let bytes_pointer = if bytes.is_empty() {
+        builder.ins().iconst(pointer_type, 0)
+    } else {
+        let size = u32::try_from(bytes.len()).map_err(|_| "String literal demasiado grande")?;
+        let bytes_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, size, 3));
+        let base = builder.ins().stack_addr(pointer_type, bytes_slot, 0);
+        for (index, byte) in bytes.iter().enumerate() {
+            let offset = i32::try_from(index).map_err(|_| "String literal demasiado grande")?;
+            let value = builder.ins().iconst(types::I8, i64::from(*byte));
+            builder.ins().store(MemFlagsData::new(), value, base, offset);
+        }
+        base
+    };
+    let length = builder.ins().iconst(pointer_type, bytes.len() as i64);
+    let call = builder.ins().call(helpers.string_new, &[runtime_context, bytes_pointer, length, output]);
+    let status = builder.inst_results(call)[0];
+    record_runtime_status(builder, runtime_context, status, helpers);
+    Ok(TypedValue { value: output, ty: ValueType::String })
+}
+
+fn lower_string_length(
+    builder: &mut FunctionBuilder<'_>,
+    runtime_context: cranelift_codegen::ir::Value,
+    string: TypedValue,
+    helpers: &RuntimeFunctionRefs,
+    pointer_type: cranelift_codegen::ir::Type,
+) -> Result<TypedValue, String> {
+    if string.ty != ValueType::String {
+        return Err("len() requiere un string local".into());
+    }
+    let length_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let length_pointer = builder.ins().stack_addr(pointer_type, length_slot, 0);
+    let zero = builder.ins().iconst(pointer_type, 0);
+    builder.ins().store(MemFlagsData::new(), zero, length_pointer, 0);
+    let call = builder.ins().call(helpers.string_len, &[runtime_context, string.value, length_pointer]);
+    let status = builder.inst_results(call)[0];
+    record_runtime_status(builder, runtime_context, status, helpers);
+    let length = builder.ins().load(pointer_type, MemFlagsData::new(), length_pointer, 0);
+    let value = builder.ins().fcvt_from_uint(types::F64, length);
+    Ok(TypedValue { value, ty: ValueType::Number })
+}
+
+fn lower_string_index(
+    builder: &mut FunctionBuilder<'_>,
+    runtime_context: cranelift_codegen::ir::Value,
+    string: TypedValue,
+    index: TypedValue,
+    helpers: &RuntimeFunctionRefs,
+    pointer_type: cranelift_codegen::ir::Type,
+) -> Result<TypedValue, String> {
+    if string.ty != ValueType::String || index.ty != ValueType::Number {
+        return Err("La indexación de string requiere un string y un índice number".into());
+    }
+    let index_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+    let index_pointer = builder.ins().stack_addr(pointer_type, index_slot, 0);
+    let index_tag = builder.ins().iconst(types::I32, 1);
+    builder.ins().store(MemFlagsData::new(), index_tag, index_pointer, 0);
+    let index_flags = builder.ins().iconst(types::I32, 0);
+    builder.ins().store(MemFlagsData::new(), index_flags, index_pointer, 4);
+    let index_bits = builder.ins().bitcast(types::I64, MemFlagsData::new(), index.value);
+    builder.ins().store(MemFlagsData::new(), index_bits, index_pointer, 8);
+
+    let output_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+    let output = builder.ins().stack_addr(pointer_type, output_slot, 0);
+    let tag = builder.ins().iconst(types::I32, 3);
+    builder.ins().store(MemFlagsData::new(), tag, output, 0);
+    let flags = builder.ins().iconst(types::I32, 0);
+    builder.ins().store(MemFlagsData::new(), flags, output, 4);
+    let payload = builder.ins().iconst(types::I64, 0);
+    builder.ins().store(MemFlagsData::new(), payload, output, 8);
+    let call = builder.ins().call(helpers.string_index, &[runtime_context, string.value, index_pointer, output]);
+    let status = builder.inst_results(call)[0];
+    record_runtime_status(builder, runtime_context, status, helpers);
+    Ok(TypedValue { value: output, ty: ValueType::String })
+}
 
 fn expression_uses_array_runtime(expression: &Expression) -> bool {
     match &expression.kind {

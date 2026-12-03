@@ -497,6 +497,7 @@ fn lower_index_assignment(
     values: &Values,
     bindings: &HashMap<BindingId, FunctionId>,
     returns: &HashMap<FunctionId, ValueType>,
+    parameter_types: &HashMap<FunctionId, Vec<ValueType>>,
     function_refs: &HashMap<FunctionId, cranelift_codegen::ir::FuncRef>,
     arities: &HashMap<FunctionId, usize>,
     cell_ptrs: &HashMap<BindingId, cranelift_codegen::ir::Value>,
@@ -1160,7 +1161,7 @@ fn lower_expression_with_calls(
             let array = match &target.kind {
                 ExprKind::Read(binding) => values.get(binding).copied()
                     .ok_or_else(|| format!("Array local no inicializado: BindingId {}", binding.0))?,
-                _ => lower_expression_with_calls(builder, runtime_context, target, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures, parameter_types, runtime_helpers, pointer_type)?,
+                _ => lower_expression_with_calls(builder, runtime_context, target, values, bindings, returns, parameter_types, function_refs, arities, cell_ptrs, function_captures, parameter_types, runtime_helpers, pointer_type)?,
             };
             let helpers = runtime_helpers.ok_or_else(|| "Runtime Cranelift de agregados no declarado".to_string())?;
             match array.ty {
@@ -1174,9 +1175,9 @@ fn lower_expression_with_calls(
             let array = match &target.kind {
                 ExprKind::Read(binding) => values.get(binding).copied()
                     .ok_or_else(|| format!("Array local no inicializado: BindingId {}", binding.0))?,
-                _ => lower_expression_with_calls(builder, runtime_context, target, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures, parameter_types, runtime_helpers, pointer_type)?,
+                _ => lower_expression_with_calls(builder, runtime_context, target, values, bindings, returns, parameter_types, function_refs, arities, cell_ptrs, function_captures, parameter_types, runtime_helpers, pointer_type)?,
             };
-            let index = lower_expression_with_calls(builder, runtime_context, index, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures, parameter_types, runtime_helpers, pointer_type)?;
+            let index = lower_expression_with_calls(builder, runtime_context, index, values, bindings, returns, parameter_types, function_refs, arities, cell_ptrs, function_captures, parameter_types, runtime_helpers, pointer_type)?;
             let helpers = runtime_helpers.ok_or_else(|| "Runtime Cranelift de agregados no declarado".to_string())?;
             match array.ty {
                 ValueType::String => lower_string_index(builder, runtime_context, array, index, helpers, pointer_type),
@@ -1235,7 +1236,7 @@ fn lower_expression_with_calls(
                 lowered_args.push(pointer);
             }
             for (index, argument) in args.iter().enumerate() {
-                let value = lower_expression_with_calls(builder, runtime_context, argument, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures, parameter_types, runtime_helpers, pointer_type)?;
+                let value = lower_expression_with_calls(builder, runtime_context, argument, values, bindings, returns, parameter_types, function_refs, arities, cell_ptrs, function_captures, parameter_types, runtime_helpers, pointer_type)?;
                 let expected = parameter_types.get(&target).and_then(|types| types.get(index)).copied()
                     .ok_or_else(|| format!("Tipo de parámetro desconocido para FunctionId {}", target.0))?;
                 if value.ty != expected {
@@ -1261,8 +1262,8 @@ fn lower_expression_with_calls(
             }
         }
         ExprKind::Binary { op, left, right } => {
-            let left = lower_expression_with_calls(builder, runtime_context, left, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures, parameter_types, runtime_helpers, pointer_type)?;
-            let right = lower_expression_with_calls(builder, runtime_context, right, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures, parameter_types, runtime_helpers, pointer_type)?;
+            let left = lower_expression_with_calls(builder, runtime_context, left, values, bindings, returns, parameter_types, function_refs, arities, cell_ptrs, function_captures, parameter_types, runtime_helpers, pointer_type)?;
+            let right = lower_expression_with_calls(builder, runtime_context, right, values, bindings, returns, parameter_types, function_refs, arities, cell_ptrs, function_captures, parameter_types, runtime_helpers, pointer_type)?;
             if left.ty != right.ty { return Err("Tipos incompatibles en operación Cranelift".into()); }
             match op {
                 BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => {
@@ -1294,7 +1295,7 @@ fn lower_expression_with_calls(
             }
         }
         ExprKind::Ternary { condition, when_true, when_false } => {
-            let condition = lower_expression_with_calls(builder, runtime_context, condition, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures, parameter_types, runtime_helpers, pointer_type)?;
+            let condition = lower_expression_with_calls(builder, runtime_context, condition, values, bindings, returns, parameter_types, function_refs, arities, cell_ptrs, function_captures, parameter_types, runtime_helpers, pointer_type)?;
             if condition.ty != ValueType::Bool { return Err("La condición ternaria debe ser bool".into()); }
 
             let mut known_types: HashMap<_, _> = values.iter()
@@ -1327,13 +1328,13 @@ fn lower_expression_with_calls(
 
             builder.switch_to_block(then_block);
             builder.seal_block(then_block);
-            let yes = lower_expression_with_calls(builder, runtime_context, when_true, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures, parameter_types, runtime_helpers, pointer_type)?;
+            let yes = lower_expression_with_calls(builder, runtime_context, when_true, values, bindings, returns, parameter_types, function_refs, arities, cell_ptrs, function_captures, parameter_types, runtime_helpers, pointer_type)?;
             if yes.ty != yes_type { return Err("Tipo inesperado en la rama verdadera".into()); }
             builder.ins().jump(merge_block, &[BlockArg::Value(yes.value)]);
 
             builder.switch_to_block(else_block);
             builder.seal_block(else_block);
-            let no = lower_expression_with_calls(builder, runtime_context, when_false, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures, parameter_types, runtime_helpers, pointer_type)?;
+            let no = lower_expression_with_calls(builder, runtime_context, when_false, values, bindings, returns, parameter_types, function_refs, arities, cell_ptrs, function_captures, parameter_types, runtime_helpers, pointer_type)?;
             if no.ty != no_type { return Err("Tipo inesperado en la rama falsa".into()); }
             builder.ins().jump(merge_block, &[BlockArg::Value(no.value)]);
 
@@ -1628,14 +1629,14 @@ pub fn emit_function_object(
 
             let result = match &function.body.expression {
                 Some(expression) => Some(lower_expression_with_calls(
-                    &mut builder, runtime_context, expression, &values, &bindings, &returns, &local_function_refs,
+                    &mut builder, runtime_context, expression, &values, &bindings, &returns, &parameter_types, &local_function_refs,
                     &arities, &cell_ptrs, &function_captures, &parameter_types, runtime_helpers.as_ref(), pointer_type
                 )?),
                 None => {
                     let mut loops: Vec<LoopBlocks> = Vec::new();
                     let mut lower_expr = |builder: &mut FunctionBuilder<'_>, expression: &Expression, values: &Values| {
                         lower_expression_with_calls(
-                            builder, runtime_context, expression, values, &bindings, &returns, &local_function_refs,
+                            builder, runtime_context, expression, values, &bindings, &returns, &parameter_types, &local_function_refs,
                             &arities, &cell_ptrs, &function_captures, &parameter_types, runtime_helpers.as_ref(), pointer_type
                         )
                     };
@@ -1673,7 +1674,7 @@ pub fn emit_function_object(
                             .ok_or_else(|| "Runtime Cranelift de agregados no declarado".to_string())?;
                         lower_index_assignment(
                             builder, runtime_context, binding, indices, value, values,
-                            &bindings, &returns, &local_function_refs, &arities, &cell_ptrs,
+                            &bindings, &returns, &parameter_types, &local_function_refs, &arities, &cell_ptrs,
                             &function_captures, &parameter_types, helpers, pointer_type
                         )
                     };

@@ -37,6 +37,7 @@ pub(crate) fn lower_statements_with(
     write_binding: &mut dyn FnMut(&mut FunctionBuilder<'_>, crate::hir::BindingId, TypedValue, &mut Values) -> Result<(), String>,
     write_index: &mut dyn FnMut(&mut FunctionBuilder<'_>, crate::hir::BindingId, &[crate::hir::Expression], &crate::hir::Expression, &mut Values) -> Result<(), String>,
     return_value: &mut dyn FnMut(&mut FunctionBuilder<'_>, TypedValue) -> Result<(), String>,
+    print_value: &mut dyn FnMut(&mut FunctionBuilder<'_>, TypedValue) -> Result<(), String>,
 ) -> Result<bool, String> {
     use crate::hir::StmtKind;
     let mut reachable = true;
@@ -58,7 +59,7 @@ pub(crate) fn lower_statements_with(
             }
             StmtKind::Block { statements, .. } => {
                 let visible: std::collections::HashSet<_> = values.keys().copied().collect();
-                reachable = lower_statements_with(builder, statements, values, loops, lower_expr, write_binding, write_index, return_value)?;
+                reachable = lower_statements_with(builder, statements, values, loops, lower_expr, write_binding, write_index, return_value, print_value)?;
                 values.retain(|binding, _| visible.contains(binding));
             }
             StmtKind::If { condition, then_body, else_body, .. } => {
@@ -85,7 +86,7 @@ pub(crate) fn lower_statements_with(
                 builder.switch_to_block(then_block);
                 builder.seal_block(then_block);
                 let mut then_values = values.clone();
-                let then_reachable = lower_statements_with(builder, then_body, &mut then_values, loops, lower_expr, write_binding, write_index, return_value)?;
+                let then_reachable = lower_statements_with(builder, then_body, &mut then_values, loops, lower_expr, write_binding, write_index, return_value, print_value)?;
                 if then_reachable {
                     let args = block_arguments(&then_values, &visible)?;
                     builder.ins().jump(merge_block, &args);
@@ -94,7 +95,7 @@ pub(crate) fn lower_statements_with(
                 builder.switch_to_block(else_block);
                 builder.seal_block(else_block);
                 let mut else_values = values.clone();
-                let else_reachable = lower_statements_with(builder, else_body, &mut else_values, loops, lower_expr, write_binding, write_index, return_value)?;
+                let else_reachable = lower_statements_with(builder, else_body, &mut else_values, loops, lower_expr, write_binding, write_index, return_value, print_value)?;
                 if else_reachable {
                     let args = block_arguments(&else_values, &visible)?;
                     builder.ins().jump(merge_block, &args);
@@ -157,7 +158,7 @@ pub(crate) fn lower_statements_with(
                 builder.seal_block(body_block);
                 loops.push(LoopBlocks { header, exit, carried: carried.clone() });
                 let mut body_values = header_values.clone();
-                let body_reachable = lower_statements_with(builder, body, &mut body_values, loops, lower_expr, write_binding, write_index, return_value)?;
+                let body_reachable = lower_statements_with(builder, body, &mut body_values, loops, lower_expr, write_binding, write_index, return_value, print_value)?;
                 loops.pop();
                 if body_reachable {
                     let backedge_args = block_arguments(&body_values, &carried)?;
@@ -185,6 +186,10 @@ pub(crate) fn lower_statements_with(
                 let args = block_arguments(values, &context.carried)?;
                 builder.ins().jump(context.header, &args);
                 reachable = false;
+            }
+            StmtKind::Print(expression) => {
+                let value = lower_expr(builder, expression, values)?;
+                print_value(builder, value)?;
             }
             StmtKind::Return(expression) => {
                 let value = lower_expr(builder, expression, values)?;
@@ -232,7 +237,10 @@ fn lower_statements(
         builder.ins().return_(&[result]);
         Ok(())
     };
-    lower_statements_with(builder, statements, values, loops, &mut lower_expr, &mut write_binding, &mut write_index, &mut return_value)
+    let mut print_value = |_: &mut FunctionBuilder<'_>, _: TypedValue| {
+        Err("print requiere el runtime standalone Cranelift".into())
+    };
+    lower_statements_with(builder, statements, values, loops, &mut lower_expr, &mut write_binding, &mut write_index, &mut return_value, &mut print_value)
 }
 
 /// Emit an object exporting hl_entry() -> f64 from an existing HIR statement list.
@@ -719,4 +727,15 @@ mod tests {
         assert!(emit_control_flow_object(&[statement(0, StmtKind::Continue)], &path).is_err());
         let _ = std::fs::remove_file(path);
     }
+    #[test]
+    fn rejects_print_when_control_wrapper_has_no_runtime_callback() {
+        let path = std::env::temp_dir().join(format!("hacklang-cranelift-print-{}.o", std::process::id()));
+        let error = emit_control_flow_object(
+            &[statement(0, StmtKind::Print(number(0, 1.0)))],
+            &path,
+        ).expect_err("print must not be silently accepted without a runtime output ABI");
+        assert!(error.contains("print requiere el runtime standalone Cranelift"));
+        let _ = std::fs::remove_file(path);
+    }
+
 }

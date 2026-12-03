@@ -96,3 +96,63 @@ The manifest deliberately leaves undecided:
 - [ ] Define the standalone runtime ABI for escaping closures and managed function values; retain the existing non-escaping closure lowering in `src/cranelift_functions.rs`.
 
 Do not change memory planning, ownership or escape analysis as part of this phase. Do not connect this runtime to CLI execution until generated code, linking, error paths and semantic parity are validated.
+
+
+## Module entrypoint (experimental)
+
+The isolated module-object lowering now exports:
+
+```c
+double hl_entry(HlCraneliftContext *context);
+```
+
+The entrypoint shares the function object's runtime context and imported helper set. Module-scope bindings for arrays, ordered maps and immutable UTF-8 strings are materialized in stable entrypoint stack slots. Aggregate assignment and indexed writes reuse the existing clone and `array_set`/`map_set` helpers; this does not add a second collection runtime or change memory planning, ownership, escape analysis, or closure lowering.
+
+Runtime-helper import detection must inspect both `Program.statements` and function bodies: top-level aggregate expressions execute inside `hl_entry`, not inside a generated function. This is covered by the module-aggregate integration test, which links the emitted object against the standalone runtime and compares its result with the interpreter.
+
+The experimental entrypoint now lowers `print`, `io_read_line`, `fs_read`, and `fs_write` through the standalone runtime. These builtins reuse the shared Rust standard-library contract modules used by the interpreter; they do not create a second set of permission, line-reading, path, size, or exclusive-write rules. Cranelift remains experimental and is not connected to `hl build`. The C backend remains the product backend until the full HIR, runtime, linking and no-C toolchain gates pass.
+
+
+## Output buffer ABI (implemented and lowered)
+
+The standalone runtime exports `hl_cranelift_print(context, value)`, `hl_cranelift_context_output_copy(context, out_bytes, capacity, out_length)` and `hl_cranelift_context_output_clear(context)`. Output is buffered per execution context and capped at 1 MiB. `print` formats Number with Rust's default `f64` display, Bool as `true`/`false`, String as its exact UTF-8 bytes, and arrays/maps using the same compact derived-Debug representation as `Evaluator::eval_print` (including nested `Number(...)`, `Bool(...)`, `String(...)`, `Array([...])`, and `Map([...])` values), followed by one LF byte. Embedded NUL bytes in top-level strings are preserved; aggregate strings use Rust Debug escaping. Recursive aggregate formatting rejects nesting deeper than 256 and output exceeding the per-context limit. The C header and runtime-helper manifest now declare these symbols, and the C ABI smoke test exercises scalar/string output, byte-exact extraction and clearing. HIR `StmtKind::Print` is now routed through a lowering callback in `cranelift_control`; the module/function emitter packages scalar values into the 16-byte ABI representation and forwards aggregate handles to the same runtime helper. Module-entrypoint tests execute number, bool, UTF-8 string, array and map prints and check captured bytes against the interpreter's observable formatting. Runtime unit tests cover nested arrays/maps and exact Debug-compatible output. The aggregate formatter is bounded to 256 levels and the existing 1 MiB output budget.
+
+
+
+## Experimental native CLI path
+
+`hl cranelift-run <program.hl>` is an opt-in Linux x86_64 execution path:
+
+1. Parse and type-check the source, lower it to HIR, and emit the existing Cranelift object.
+2. Link that object into a temporary shared object using `ld` (binutils), not a C compiler.
+3. Load it with `dlopen(RTLD_NOW)`; runtime ABI symbols are exported from the Rust `hl` host executable by the platform-specific `build.rs` linker argument.
+4. Create the runtime context, invoke `hl_entry`, report sticky diagnostics or copy the output buffer, then destroy the context and remove temporary files.
+
+The command currently targets Linux x86_64. It executes native machine code, including `print`, `io_read_line`, `fs_read` and `fs_write`, without invoking the C backend. It is a native-code runner hosted inside the `hl` executable, **not yet a separately distributable executable generated per program**. The C-free CI gate builds the Rust host/runtime with bundled `rust-lld` through a small linker-driver script that supplies the Linux CRT objects after removing GCC/Clang; only libc/libgcc development link inputs remain. CI run #47131531832 passed this gate, including standalone runtime tests and all four native CLI integration cases.
+
+## HIR coverage matrix (experimental; bounded subset)
+
+| HIR construct | Cranelift status | Constraints / evidence |
+|---|---|---|
+| `StmtKind::Let`, `Assign`, `IndexAssign` | Implemented | Module/function bindings; aggregate writes use existing runtime clone/set helpers |
+| `StmtKind::Block`, `If`, `While`, `Break`, `Continue`, `Return` | Implemented | CFG lowering and function early-return/loop-control tests |
+| `StmtKind::Print` | Implemented | Number, Bool, UTF-8 String, Array and Map; exact captured output tested |
+| `ExprKind::Number`, `Bool`, `Read`, `Binary`, `Ternary` | Implemented with type restrictions | Finite numbers only; arithmetic/comparison operators require Number operands; ternary condition is Bool and branches must match |
+| `ExprKind::String`, `Length`, `Index` | Implemented | UTF-8 scalar indexing; strings, arrays and maps use standalone runtime |
+| `ExprKind::Array` | Implemented with restriction | Homogeneous Number or Bool literals; no string/mixed/nested aggregate literals yet |
+| `ExprKind::Map` | Implemented with restriction | Literal Number/Bool/String keys; homogeneous Number/Bool/String values |
+| `ExprKind::Closure`, `Call` | Implemented with restriction | Statically resolvable direct calls and closures capturing the immediate parent; escaping/dynamic function values rejected |
+| `ExprKind::Builtin(IoReadLine)` | Implemented | Zero arguments; shared bounded UTF-8 reader |
+| `ExprKind::BuiltinCall(FsRead/FsWrite)` | Implemented | Shared filesystem contract, explicit process permission |
+| Other builtin expressions/calls | Rejected explicitly | No silent fallback or synthesized zero |
+
+This is coverage of the current HIR variants with explicit type/escape restrictions, **not** a claim that every source-language value combination is supported. Unsupported combinations fail during lowering with a diagnostic. In particular, heterogeneous/nested array literals, array-of-string values, dynamic/escaping closures and non-finite numeric literals remain out of scope for this backend increment.
+
+The matrix is backed by the focused unit tests in `cranelift_control.rs`, `cranelift_typed.rs`, `cranelift_aggregates.rs`, `cranelift_functions.rs` and `cranelift_runtime_value.rs`, plus the runtime-linked module-entrypoint CI test. Cranelift remains opt-in/experimental; `hl build` still uses the C backend.
+
+## Builtin ABI (implemented; experimental lowering)
+
+- `io_read_line()` is a zero-argument builtin returning a context-owned UTF-8 string handle. The interpreter and standalone runtime share `src/stdlib_io.rs`: LF and CRLF are stripped, a final line without LF is accepted, an empty line is distinct from EOF, and content is limited to 65,536 bytes. EOF has status `HL_RUNTIME_END_OF_INPUT`; read errors, invalid UTF-8 and over-limit input remain distinct failures. Tests use an injected `BufRead` reader, so CI does not block on stdin.
+- `fs_read(path)` and `fs_write(path, content)` reuse `src/stdlib_fs.rs` in the interpreter and standalone runtime. Filesystem access is denied unless `HACKLANG_ALLOW_FS=1`; paths are limited to 4,096 bytes and reject empty/NUL values; file contents are limited to 1 MiB and must be UTF-8. Writes use exclusive creation and never overwrite an existing path.
+- `HACKLANG_ALLOW_FS=1` is a process permission gate, **not a filesystem sandbox**. The runtime inherits the process's OS permissions; symlink traversal and path races are not confined by this flag.
+- HIR lowering imports the corresponding runtime helpers and records nonzero helper statuses in the sticky context diagnostic. This is exposed only through the opt-in `hl cranelift-run` command; it does not change `hl run` (interpreter) or `hl build` (C backend).

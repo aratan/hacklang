@@ -15,6 +15,8 @@ _Static_assert(offsetof(HlCraneliftMapEntry, value) == 16, "map value offset");
 
 typedef int32_t (*truthy_fn)(const HlCraneliftValue *, uint8_t *);
 typedef int32_t (*binary_fn)(const HlCraneliftValue *, const HlCraneliftValue *, HlCraneliftValue *);
+typedef int32_t (*print_fn)(HlCraneliftContext *, const HlCraneliftValue *);
+typedef int32_t (*output_copy_fn)(const HlCraneliftContext *, uint8_t *, size_t, size_t *);
 
 static truthy_fn const check_truthy_signature = hl_cranelift_value_truthy;
 static binary_fn const check_add_signature = hl_cranelift_number_add;
@@ -54,8 +56,20 @@ int main(void) {
     const uint8_t string_bytes[] = { 'A', 0, 'B' };
     HlCraneliftValue string_one = { HL_VALUE_BOOL, 0, 0 };
     HlCraneliftValue string_two = { HL_VALUE_NUMBER, 0, 0 };
+    const HlCraneliftValue print_number = { HL_VALUE_NUMBER, 0, 0x4029000000000000ULL };
+    const HlCraneliftValue print_bool = { HL_VALUE_BOOL, 0, 0 };
+    uint8_t output[64] = {0};
+    size_t output_length = 0;
+    if (hl_cranelift_print(string_context, &print_number) != HL_RUNTIME_OK) return 61;
+    if (hl_cranelift_print(string_context, &print_bool) != HL_RUNTIME_OK) return 62;
     if (hl_cranelift_string_new(string_context, string_bytes, sizeof(string_bytes), &string_one) != HL_RUNTIME_OK) return 20;
     if (hl_cranelift_string_new(string_context, string_bytes, sizeof(string_bytes), &string_two) != HL_RUNTIME_OK) return 21;
+    if (hl_cranelift_print(string_context, &string_one) != HL_RUNTIME_OK) return 63;
+    if (hl_cranelift_context_output_copy(string_context, output, sizeof(output), &output_length) != HL_RUNTIME_OK) return 64;
+    const uint8_t expected_output[] = { '1','2','.','5','\n','f','a','l','s','e','\n','A',0,'B','\n' };
+    if (output_length != sizeof(expected_output) || memcmp(output, expected_output, sizeof(expected_output)) != 0) return 65;
+    if (hl_cranelift_context_output_clear(string_context) != HL_RUNTIME_OK) return 66;
+    if (hl_cranelift_context_output_copy(string_context, output, sizeof(output), &output_length) != HL_RUNTIME_OK || output_length != 0) return 67;
     uint8_t strings_equal = 0;
     if (hl_cranelift_string_equal(string_context, &string_one, &string_two, &strings_equal) != HL_RUNTIME_OK) return 22;
     if (strings_equal != 1) return 23;

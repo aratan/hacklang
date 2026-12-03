@@ -8,7 +8,7 @@
 use std::{collections::{HashMap, HashSet}, path::Path};
 
 use crate::{
-    hir::{BinaryOp, BindingId, ExprKind, Expression, FunctionId, Program, StmtKind, Statement},
+    hir::{BinaryOp, BindingId, Builtin, ExprKind, Expression, FunctionId, Program, StmtKind, Statement},
     memory::{self, ActivationBindingSlot, MemoryPlan},
 };
 use crate::cranelift_typed::{TypedValue, ValueType, Values};
@@ -36,6 +36,10 @@ struct RuntimeFunctionRefs {
     map_get: cranelift_codegen::ir::FuncRef,
     map_set: cranelift_codegen::ir::FuncRef,
     record_error: cranelift_codegen::ir::FuncRef,
+    print: cranelift_codegen::ir::FuncRef,
+    io_read_line: cranelift_codegen::ir::FuncRef,
+    fs_read: cranelift_codegen::ir::FuncRef,
+    fs_write: cranelift_codegen::ir::FuncRef,
 }
 
 fn record_runtime_status(
@@ -46,6 +50,39 @@ fn record_runtime_status(
 ) {
     // The context keeps the first failure. Calling this on success is harmless.
     builder.ins().call(helpers.record_error, &[runtime_context, status]);
+}
+
+fn lower_print_value(
+    builder: &mut FunctionBuilder<'_>,
+    runtime_context: cranelift_codegen::ir::Value,
+    value: TypedValue,
+    helpers: &RuntimeFunctionRefs,
+    pointer_type: cranelift_codegen::ir::Type,
+) -> Result<(), String> {
+    let value_pointer = match value.ty {
+        ValueType::Number | ValueType::Bool => {
+            let slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+            let pointer = builder.ins().stack_addr(pointer_type, slot, 0);
+            let tag = match value.ty { ValueType::Number => 1, ValueType::Bool => 2, _ => unreachable!() };
+            let tag_value = builder.ins().iconst(types::I32, tag);
+            let flags = builder.ins().iconst(types::I32, 0);
+            let payload = match value.ty {
+                ValueType::Number => builder.ins().bitcast(types::I64, MemFlagsData::new(), value.value),
+                ValueType::Bool => builder.ins().uextend(types::I64, value.value),
+                _ => unreachable!(),
+            };
+            builder.ins().store(MemFlagsData::new(), tag_value, pointer, 0);
+            builder.ins().store(MemFlagsData::new(), flags, pointer, 4);
+            builder.ins().store(MemFlagsData::new(), payload, pointer, 8);
+            pointer
+        }
+        ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String |
+        ValueType::MapNumber | ValueType::MapBool | ValueType::MapString => value.value,
+    };
+    let call = builder.ins().call(helpers.print, &[runtime_context, value_pointer]);
+    let status = builder.inst_results(call)[0];
+    record_runtime_status(builder, runtime_context, status, helpers);
+    Ok(())
 }
 
 fn lower_array_literal(
@@ -615,10 +652,21 @@ fn expression_uses_array_runtime(expression: &Expression) -> bool {
         ExprKind::Ternary { condition, when_true, when_false } =>
             expression_uses_array_runtime(condition) || expression_uses_array_runtime(when_true) || expression_uses_array_runtime(when_false),
         ExprKind::Map(_) => true,
-        ExprKind::BuiltinCall { args, .. } | ExprKind::Call { args, .. } =>
-            args.iter().any(expression_uses_array_runtime),
+        ExprKind::Builtin(Builtin::IoReadLine) | ExprKind::BuiltinCall { .. } => true,
+        ExprKind::Call { args, .. } => args.iter().any(expression_uses_array_runtime),
         _ => false,
     }
+}
+
+fn statements_use_print_runtime(statements: &[Statement]) -> bool {
+    statements.iter().any(|statement| match &statement.kind {
+        StmtKind::Print(_) => true,
+        StmtKind::Block { statements, .. } => statements_use_print_runtime(statements),
+        StmtKind::If { then_body, else_body, .. } =>
+            statements_use_print_runtime(then_body) || statements_use_print_runtime(else_body),
+        StmtKind::While { body, .. } => statements_use_print_runtime(body),
+        _ => false,
+    })
 }
 
 fn statements_use_array_runtime(statements: &[Statement]) -> bool {
@@ -726,6 +774,29 @@ fn infer_expression_type(
         ExprKind::Number(_) => return Err("NaN e infinito no están soportados en funciones Cranelift".into()),
         ExprKind::Bool(_) => Some(ValueType::Bool),
         ExprKind::String(_) => Some(ValueType::String),
+        ExprKind::Builtin(Builtin::IoReadLine) => Some(ValueType::String),
+        ExprKind::BuiltinCall { builtin: Builtin::IoReadLine, args } => {
+            if !args.is_empty() { return Err(format!("io_read_line() esperaba 0 argumentos y recibió {}", args.len())); }
+            Some(ValueType::String)
+        }
+        ExprKind::BuiltinCall { builtin: Builtin::FsRead, args } => {
+            if args.len() != 1 { return Err(format!("fs_read() esperaba 1 argumento y recibió {}", args.len())); }
+            if infer_expression_type(&args[0], values, bindings, returns)? != Some(ValueType::String) {
+                return Err("fs_read() requiere una ruta string".into());
+            }
+            Some(ValueType::String)
+        }
+        ExprKind::BuiltinCall { builtin: Builtin::FsWrite, args } => {
+            if args.len() != 2 { return Err(format!("fs_write() esperaba 2 argumentos y recibió {}", args.len())); }
+            for arg in args {
+                if infer_expression_type(arg, values, bindings, returns)? != Some(ValueType::String) {
+                    return Err("fs_write() requiere ruta y contenido string".into());
+                }
+            }
+            Some(ValueType::Bool)
+        }
+        ExprKind::BuiltinCall { builtin, .. } => return Err(format!("Builtin {:?} todavía no está soportado por Cranelift", builtin)),
+        ExprKind::Builtin(builtin) => return Err(format!("Builtin {:?} requiere llamada explícita", builtin)),
         ExprKind::Map(entries) => {
             let mut value_type = None;
             for (key, value) in entries {
@@ -1354,6 +1425,76 @@ fn lower_expression_with_calls(
             builder.seal_block(merge_block);
             Ok(TypedValue { value: result, ty: yes_type })
         }
+        ExprKind::Builtin(Builtin::IoReadLine) => {
+            let helpers = runtime_helpers.ok_or_else(|| "Runtime Cranelift de io_read_line no declarado".to_string())?;
+            let slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+            let output = builder.ins().stack_addr(pointer_type, slot, 0);
+            let tag = builder.ins().iconst(types::I32, 3);
+            let flags = builder.ins().iconst(types::I32, 0);
+            let payload = builder.ins().iconst(types::I64, 0);
+            builder.ins().store(MemFlagsData::new(), tag, output, 0);
+            builder.ins().store(MemFlagsData::new(), flags, output, 4);
+            builder.ins().store(MemFlagsData::new(), payload, output, 8);
+            let call = builder.ins().call(helpers.io_read_line, &[runtime_context, output]);
+            let status = builder.inst_results(call)[0];
+            record_runtime_status(builder, runtime_context, status, helpers);
+            Ok(TypedValue { value: output, ty: ValueType::String })
+        }
+        ExprKind::Builtin(builtin) => Err(format!("Builtin {:?} no soportado por Cranelift", builtin)),
+        ExprKind::BuiltinCall { builtin: Builtin::FsRead, args } => {
+            if args.len() != 1 { return Err(format!("fs_read() esperaba 1 argumento y recibió {}", args.len())); }
+            let helpers = runtime_helpers.ok_or_else(|| "Runtime Cranelift de filesystem no declarado".to_string())?;
+            let path = lower_expression_with_calls(builder, runtime_context, &args[0], values, bindings, returns, parameter_types, function_refs, arities, cell_ptrs, function_captures, Some(helpers), pointer_type)?;
+            if path.ty != ValueType::String { return Err("fs_read() requiere una ruta string".into()); }
+            let path_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+            let path_pointer = builder.ins().stack_addr(pointer_type, path_slot, 0);
+            write_typed_value(builder, path_pointer, path, pointer_type)?;
+            let output_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+            let output = builder.ins().stack_addr(pointer_type, output_slot, 0);
+            let tag = builder.ins().iconst(types::I32, 3);
+            let flags = builder.ins().iconst(types::I32, 0);
+            let payload = builder.ins().iconst(types::I64, 0);
+            builder.ins().store(MemFlagsData::new(), tag, output, 0);
+            builder.ins().store(MemFlagsData::new(), flags, output, 4);
+            builder.ins().store(MemFlagsData::new(), payload, output, 8);
+            let call = builder.ins().call(helpers.fs_read, &[runtime_context, path_pointer, output]);
+            let status = builder.inst_results(call)[0];
+            record_runtime_status(builder, runtime_context, status, helpers);
+            Ok(TypedValue { value: output, ty: ValueType::String })
+        }
+        ExprKind::BuiltinCall { builtin: Builtin::FsWrite, args } => {
+            if args.len() != 2 { return Err(format!("fs_write() esperaba 2 argumentos y recibió {}", args.len())); }
+            let helpers = runtime_helpers.ok_or_else(|| "Runtime Cranelift de filesystem no declarado".to_string())?;
+            let path = lower_expression_with_calls(builder, runtime_context, &args[0], values, bindings, returns, parameter_types, function_refs, arities, cell_ptrs, function_captures, Some(helpers), pointer_type)?;
+            let content = lower_expression_with_calls(builder, runtime_context, &args[1], values, bindings, returns, parameter_types, function_refs, arities, cell_ptrs, function_captures, Some(helpers), pointer_type)?;
+            if path.ty != ValueType::String || content.ty != ValueType::String {
+                return Err("fs_write() requiere ruta y contenido string".into());
+            }
+            let path_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+            let path_pointer = builder.ins().stack_addr(pointer_type, path_slot, 0);
+            write_typed_value(builder, path_pointer, path, pointer_type)?;
+            let content_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+            let content_pointer = builder.ins().stack_addr(pointer_type, content_slot, 0);
+            write_typed_value(builder, content_pointer, content, pointer_type)?;
+            let output_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+            let output = builder.ins().stack_addr(pointer_type, output_slot, 0);
+            let tag = builder.ins().iconst(types::I32, 2);
+            let flags = builder.ins().iconst(types::I32, 0);
+            let payload = builder.ins().iconst(types::I64, 0);
+            builder.ins().store(MemFlagsData::new(), tag, output, 0);
+            builder.ins().store(MemFlagsData::new(), flags, output, 4);
+            builder.ins().store(MemFlagsData::new(), payload, output, 8);
+            let call = builder.ins().call(helpers.fs_write, &[runtime_context, path_pointer, content_pointer, output]);
+            let status = builder.inst_results(call)[0];
+            record_runtime_status(builder, runtime_context, status, helpers);
+            let payload = builder.ins().load(types::I64, MemFlagsData::new(), output, 8);
+            let value = builder.ins().ireduce(types::I8, payload);
+            Ok(TypedValue { value, ty: ValueType::Bool })
+        }
+        ExprKind::BuiltinCall { builtin, .. } => Err(format!(
+            "Builtin {:?} todavía no está soportado por Cranelift",
+            builtin
+        )),
         _ => crate::cranelift_typed::lower_expression(builder, expression, values),
     }
 }
@@ -1430,9 +1571,14 @@ pub fn emit_function_object(
     let mut module = ObjectModule::new(object_builder);
 
     let pointer_type = module.target_config().pointer_type();
-    let uses_array_runtime = program.functions.iter().any(|function|
+    // The exported module entrypoint lowers top-level statements too; include
+    // them when deciding whether the shared aggregate runtime imports are needed.
+    let uses_array_runtime = statements_use_array_runtime(&program.statements)
+        || statements_use_print_runtime(&program.statements)
+        || program.functions.iter().any(|function|
         function.body.expression.as_ref().is_some_and(expression_uses_array_runtime)
             || statements_use_array_runtime(&function.body.statements)
+            || statements_use_print_runtime(&function.body.statements)
             || parameter_types[&function.id].iter().any(|ty| matches!(ty,
                 ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String |
                 ValueType::MapNumber | ValueType::MapBool | ValueType::MapString
@@ -1510,9 +1656,28 @@ pub fn emit_function_object(
         record_error_signature.returns.push(AbiParam::new(types::I32));
         let record_error_id = module.declare_function("hl_cranelift_context_record_error", Linkage::Import, &record_error_signature)
             .map_err(|error| error.to_string())?;
-    
-    
-        Some((array_new_id, array_clone_id, array_len_id, array_get_id, array_set_id, string_new_id, string_len_id, string_index_id, map_new_id, map_clone_id, map_len_id, map_get_id, map_set_id, record_error_id))
+        let mut print_signature = module.make_signature();
+        print_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(pointer_type)]);
+        print_signature.returns.push(AbiParam::new(types::I32));
+        let print_id = module.declare_function("hl_cranelift_print", Linkage::Import, &print_signature)
+            .map_err(|error| error.to_string())?;
+        let mut io_read_line_signature = module.make_signature();
+        io_read_line_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(pointer_type)]);
+        io_read_line_signature.returns.push(AbiParam::new(types::I32));
+        let io_read_line_id = module.declare_function("hl_cranelift_io_read_line", Linkage::Import, &io_read_line_signature)
+            .map_err(|error| error.to_string())?;
+        let mut fs_read_signature = module.make_signature();
+        fs_read_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type)]);
+        fs_read_signature.returns.push(AbiParam::new(types::I32));
+        let fs_read_id = module.declare_function("hl_cranelift_fs_read", Linkage::Import, &fs_read_signature)
+            .map_err(|error| error.to_string())?;
+        let mut fs_write_signature = module.make_signature();
+        fs_write_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type)]);
+        fs_write_signature.returns.push(AbiParam::new(types::I32));
+        let fs_write_id = module.declare_function("hl_cranelift_fs_write", Linkage::Import, &fs_write_signature)
+            .map_err(|error| error.to_string())?;
+
+        Some((array_new_id, array_clone_id, array_len_id, array_get_id, array_set_id, string_new_id, string_len_id, string_index_id, map_new_id, map_clone_id, map_len_id, map_get_id, map_set_id, record_error_id, print_id, io_read_line_id, fs_read_id, fs_write_id))
     } else {
         None
     };
@@ -1560,7 +1725,7 @@ pub fn emit_function_object(
             let local_function_refs: HashMap<_, _> = function_refs.iter()
                 .map(|(id, function_ref)| (*id, module.declare_func_in_func(*function_ref, builder.func)))
                 .collect();
-            let runtime_helpers = runtime_helper_ids.map(|(array_new_id, array_clone_id, array_len_id, array_get_id, array_set_id, string_new_id, string_len_id, string_index_id, map_new_id, map_clone_id, map_len_id, map_get_id, map_set_id, record_error_id)| RuntimeFunctionRefs {
+            let runtime_helpers = runtime_helper_ids.map(|(array_new_id, array_clone_id, array_len_id, array_get_id, array_set_id, string_new_id, string_len_id, string_index_id, map_new_id, map_clone_id, map_len_id, map_get_id, map_set_id, record_error_id, print_id, io_read_line_id, fs_read_id, fs_write_id)| RuntimeFunctionRefs {
                 array_new: module.declare_func_in_func(array_new_id, builder.func),
                 array_clone: module.declare_func_in_func(array_clone_id, builder.func),
                 array_len: module.declare_func_in_func(array_len_id, builder.func),
@@ -1575,6 +1740,10 @@ pub fn emit_function_object(
                 map_get: module.declare_func_in_func(map_get_id, builder.func),
                 map_set: module.declare_func_in_func(map_set_id, builder.func),
                 record_error: module.declare_func_in_func(record_error_id, builder.func),
+                print: module.declare_func_in_func(print_id, builder.func),
+                io_read_line: module.declare_func_in_func(io_read_line_id, builder.func),
+                fs_read: module.declare_func_in_func(fs_read_id, builder.func),
+                fs_write: module.declare_func_in_func(fs_write_id, builder.func),
             });
             let activation = &memory.function_activations[&function.id];
             let parameters = builder.block_params(entry).to_vec();
@@ -1708,9 +1877,14 @@ pub fn emit_function_object(
                     let mut return_value = |builder: &mut FunctionBuilder<'_>, value: TypedValue| {
                         emit_function_return(builder, value, function_return_type, return_output_pointer)
                     };
+                    let mut print_value = |builder: &mut FunctionBuilder<'_>, value: TypedValue| {
+                        let helpers = runtime_helpers.as_ref()
+                            .ok_or_else(|| "Runtime Cranelift de salida no declarado".to_string())?;
+                        lower_print_value(builder, runtime_context, value, helpers, pointer_type)
+                    };
                     let reachable = lower_statements_with(
                         &mut builder, &function.body.statements, &mut values, &mut loops,
-                        &mut lower_expr, &mut write_binding, &mut write_index, &mut return_value
+                        &mut lower_expr, &mut write_binding, &mut write_index, &mut return_value, &mut print_value
                     )?;
                     if reachable {
                         if aggregate_return {
@@ -1731,6 +1905,140 @@ pub fn emit_function_object(
             .map_err(|error| format!("No se pudo definir FunctionId {}: {error}", function.id.0))?;
         module.clear_context(&mut context);
     }
+
+
+    // Compile the module-level body into the same object as its statically
+    // declared functions. Module aggregates reuse the exact runtime helpers and
+    // value-copy rules already used by function activations. I/O remains a
+    // separate builtin/output contract and is intentionally not implemented here.
+    let mut entry_signature = module.make_signature();
+    entry_signature.params.push(AbiParam::new(pointer_type)); // HlCraneliftContext*
+    entry_signature.returns.push(AbiParam::new(types::F64));
+    let entry_id = module.declare_function("hl_entry", Linkage::Export, &entry_signature)
+        .map_err(|error| error.to_string())?;
+    let mut entry_context = module.make_context();
+    entry_context.func.signature = entry_signature;
+    let mut entry_builder_context = FunctionBuilderContext::new();
+    {
+        let mut builder = FunctionBuilder::new(&mut entry_context.func, &mut entry_builder_context);
+        let entry = builder.create_block();
+        builder.append_block_params_for_function_params(entry);
+        builder.switch_to_block(entry);
+        builder.seal_block(entry);
+        let runtime_context = builder.block_params(entry)[0];
+        let local_function_refs: HashMap<_, _> = function_refs.iter()
+            .map(|(id, function_ref)| (*id, module.declare_func_in_func(*function_ref, builder.func)))
+            .collect();
+        let runtime_helpers = runtime_helper_ids.map(|(array_new_id, array_clone_id, array_len_id, array_get_id, array_set_id, string_new_id, string_len_id, string_index_id, map_new_id, map_clone_id, map_len_id, map_get_id, map_set_id, record_error_id, print_id, io_read_line_id, fs_read_id, fs_write_id)| RuntimeFunctionRefs {
+            array_new: module.declare_func_in_func(array_new_id, builder.func),
+            array_clone: module.declare_func_in_func(array_clone_id, builder.func),
+            array_len: module.declare_func_in_func(array_len_id, builder.func),
+            array_get: module.declare_func_in_func(array_get_id, builder.func),
+            array_set: module.declare_func_in_func(array_set_id, builder.func),
+            string_new: module.declare_func_in_func(string_new_id, builder.func),
+            string_len: module.declare_func_in_func(string_len_id, builder.func),
+            string_index: module.declare_func_in_func(string_index_id, builder.func),
+            map_new: module.declare_func_in_func(map_new_id, builder.func),
+            map_clone: module.declare_func_in_func(map_clone_id, builder.func),
+            map_len: module.declare_func_in_func(map_len_id, builder.func),
+            map_get: module.declare_func_in_func(map_get_id, builder.func),
+            map_set: module.declare_func_in_func(map_set_id, builder.func),
+            record_error: module.declare_func_in_func(record_error_id, builder.func),
+                print: module.declare_func_in_func(print_id, builder.func),
+                io_read_line: module.declare_func_in_func(io_read_line_id, builder.func),
+                fs_read: module.declare_func_in_func(fs_read_id, builder.func),
+                fs_write: module.declare_func_in_func(fs_write_id, builder.func),
+        });
+        let mut values = Values::new();
+        let mut cell_ptrs = HashMap::new();
+        let mut loops = Vec::<LoopBlocks>::new();
+        let mut lower_expr = |builder: &mut FunctionBuilder<'_>, expression: &Expression, values: &Values| {
+            lower_expression_with_calls(
+                builder, runtime_context, expression, values, &bindings, &returns, &parameter_types,
+                &local_function_refs, &arities, &cell_ptrs, &function_captures,
+                runtime_helpers.as_ref(), pointer_type
+            )
+        };
+        let mut write_binding = |builder: &mut FunctionBuilder<'_>, binding: BindingId, lowered: TypedValue, values: &mut Values| {
+            if let Some(previous) = values.get(&binding) {
+                if previous.ty != lowered.ty {
+                    return Err("Cambio de tipo en binding de módulo Cranelift".into());
+                }
+            }
+            if matches!(lowered.ty,
+                ValueType::ArrayNumber | ValueType::ArrayBool |
+                ValueType::MapNumber | ValueType::MapBool | ValueType::MapString |
+                ValueType::String
+            ) {
+                let helpers = runtime_helpers.as_ref()
+                    .ok_or_else(|| "Runtime Cranelift de agregados no declarado".to_string())?;
+                let destination = if let Some(previous) = values.get(&binding) {
+                    previous.value
+                } else {
+                    let slot = builder.create_sized_stack_slot(StackSlotData::new(
+                        StackSlotKind::ExplicitSlot, 16, 3,
+                    ));
+                    builder.ins().stack_addr(pointer_type, slot, 0)
+                };
+                let stored = match lowered.ty {
+                    ValueType::ArrayNumber | ValueType::ArrayBool =>
+                        clone_array_value(builder, runtime_context, lowered.value, lowered.ty, helpers, pointer_type),
+                    ValueType::MapNumber | ValueType::MapBool | ValueType::MapString =>
+                        clone_map_value(builder, runtime_context, lowered.value, lowered.ty, helpers, pointer_type),
+                    ValueType::String => {
+                        for (offset, ty) in [(0, types::I32), (4, types::I32), (8, types::I64)] {
+                            let part = builder.ins().load(ty, MemFlagsData::new(), lowered.value, offset);
+                            builder.ins().store(MemFlagsData::new(), part, destination, offset);
+                        }
+                        values.insert(binding, TypedValue { value: destination, ty: lowered.ty });
+                        return Ok(());
+                    }
+                    _ => unreachable!(),
+                };
+                for (offset, ty) in [(0, types::I32), (4, types::I32), (8, types::I64)] {
+                    let part = builder.ins().load(ty, MemFlagsData::new(), stored.value, offset);
+                    builder.ins().store(MemFlagsData::new(), part, destination, offset);
+                }
+                values.insert(binding, TypedValue { value: destination, ty: lowered.ty });
+            } else {
+                values.insert(binding, lowered);
+            }
+            Ok(())
+        };
+        let mut write_index = |builder: &mut FunctionBuilder<'_>, binding: BindingId, indices: &[Expression], value: &Expression, values: &mut Values| {
+            let helpers = runtime_helpers.as_ref()
+                .ok_or_else(|| "Runtime Cranelift de agregados no declarado".to_string())?;
+            lower_index_assignment(
+                builder, runtime_context, binding, indices, value, values,
+                &bindings, &returns, &parameter_types, &local_function_refs, &arities, &cell_ptrs,
+                &function_captures, helpers, pointer_type
+            )
+        };
+        let mut return_value = |builder: &mut FunctionBuilder<'_>, value: TypedValue| {
+            if value.ty != ValueType::Number {
+                return Err("El entrypoint Cranelift inicial solo puede devolver number".into());
+            }
+            builder.ins().return_(&[value.value]);
+            Ok(())
+        };
+        let reachable = lower_statements_with(
+            &mut builder, &program.statements, &mut values, &mut loops,
+            &mut lower_expr, &mut write_binding, &mut write_index, &mut return_value,
+            &mut |builder: &mut FunctionBuilder<'_>, value: TypedValue| {
+                let helpers = runtime_helpers.as_ref()
+                    .ok_or_else(|| "Runtime Cranelift de salida no declarado".to_string())?;
+                lower_print_value(builder, runtime_context, value, helpers, pointer_type)
+            }
+        )?;
+        if reachable {
+            let zero = builder.ins().f64const(0.0);
+            builder.ins().return_(&[zero]);
+        }
+        builder.finalize(target);
+    }
+    module.define_function(entry_id, &mut entry_context)
+        .map_err(|error| format!("No se pudo definir hl_entry: {error}"))?;
+    module.clear_context(&mut entry_context);
 
     let bytes = module.finish().object.write().map_err(|error| error.to_string())?;
     std::fs::write(output, bytes).map_err(|error| format!("No se pudo escribir objeto Cranelift: {error}"))
@@ -1792,6 +2100,148 @@ mod tests {
         ));
         emit_function_object(&program, &plan, &path).expect("emit function object");
         path
+    }
+
+
+    #[test]
+    fn standard_library_builtins_lower_to_standalone_runtime_imports() {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            let object = compile("let line = io_read_line(); let data = fs_read(\"input.txt\"); let ok = fs_write(\"output.txt\", data); print line;");
+            let symbols = std::process::Command::new("nm")
+                .arg("-u")
+                .arg(&object)
+                .output()
+                .expect("inspect generated object imports");
+            assert!(symbols.status.success(), "nm failed: {}", String::from_utf8_lossy(&symbols.stderr));
+            let undefined = String::from_utf8_lossy(&symbols.stdout);
+            for symbol in ["hl_cranelift_io_read_line", "hl_cranelift_fs_read", "hl_cranelift_fs_write"] {
+                assert!(undefined.contains(symbol), "missing builtin runtime import {symbol}: {undefined}");
+            }
+            let _ = std::fs::remove_file(object);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the standalone Cranelift runtime; invoked explicitly by CI"]
+    fn module_entrypoint_calls_numeric_and_boolean_functions() {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            use crate::hir::{ExprId, ExprKind, Expression, StmtId, StmtKind, Statement};
+            use std::{ffi::{c_void, CString}, os::unix::ffi::OsStrExt, process::Command};
+
+            let source = "let positive = |x| x > 0; print 12.5; print positive(41); print \"aé🙂\"; let result = positive(41) ? 42 : 0;";
+            let mut lexer = Lexer::new(source.to_string());
+            let tokens = lexer.tokenize().unwrap();
+            let mut parser = Parser::new(tokens);
+            let ast = parser.parse_program().unwrap();
+            let mut program = hir::lower(&ast).unwrap();
+            let result_binding = program.bindings.iter()
+                .find(|binding| binding.name == "result")
+                .expect("module result binding")
+                .id;
+            // Exercise aggregate Print through the actual generated module entrypoint.
+            program.statements.push(Statement {
+                id: StmtId(89_998),
+                kind: StmtKind::Print(Expression {
+                    id: ExprId(89_998),
+                    kind: ExprKind::Array(vec![
+                        Expression { id: ExprId(89_998), kind: ExprKind::Number(1.0) },
+                        Expression { id: ExprId(89_999), kind: ExprKind::Number(2.0) },
+                    ]),
+                }),
+            });
+            program.statements.push(Statement {
+                id: StmtId(89_997),
+                kind: StmtKind::Print(Expression {
+                    id: ExprId(89_997),
+                    kind: ExprKind::Map(vec![(
+                        Expression { id: ExprId(89_996), kind: ExprKind::String("k".into()) },
+                        Expression { id: ExprId(89_995), kind: ExprKind::Number(3.0) },
+                    )]),
+                }),
+            });
+            // Reuse the same synthetic module-return convention as the existing
+            // control-flow differential tests, without changing source syntax.
+            program.statements.push(Statement {
+                id: StmtId(90_000),
+                kind: StmtKind::Return(Expression {
+                    id: ExprId(90_000),
+                    kind: ExprKind::Read(result_binding),
+                }),
+            });
+            let plan = memory::plan(&program);
+            let object = std::env::temp_dir().join(format!(
+                "hacklang-cranelift-module-entry-{}-{}.o",
+                std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            emit_function_object(&program, &plan, &object).expect("emit module and functions");
+            let runtime_dir = std::env::current_dir()
+                .expect("repository working directory")
+                .join("target/cranelift-runtime/release");
+            let runtime = runtime_dir.join("libhacklang_cranelift_runtime.so");
+            assert!(runtime.is_file(), "standalone runtime was not built: {}", runtime.display());
+            let shared = object.with_extension("so");
+            let link = Command::new("ld")
+                .arg("-shared")
+                .arg("-o")
+                .arg(&shared)
+                .arg(&object)
+                .arg("-L")
+                .arg(&runtime_dir)
+                .arg("-lhacklang_cranelift_runtime")
+                .arg("-rpath")
+                .arg(&runtime_dir)
+                .output()
+                .expect("link Cranelift module object against standalone runtime");
+            assert!(link.status.success(), "link failed: {}", String::from_utf8_lossy(&link.stderr));
+
+            #[link(name = "dl")]
+            unsafe extern "C" {
+                fn dlopen(filename: *const i8, flags: i32) -> *mut c_void;
+                fn dlsym(handle: *mut c_void, symbol: *const i8) -> *mut c_void;
+                fn dlclose(handle: *mut c_void) -> i32;
+            }
+            let filename = CString::new(shared.as_os_str().as_bytes()).unwrap();
+            let symbol = CString::new("hl_entry").unwrap();
+            let handle = unsafe { dlopen(filename.as_ptr(), 2) };
+            assert!(!handle.is_null(), "dlopen failed for module object");
+            let address = unsafe { dlsym(handle, symbol.as_ptr()) };
+            assert!(!address.is_null(), "missing hl_entry symbol");
+            let entry: extern "C" fn(*mut c_void) -> f64 = unsafe { std::mem::transmute(address) };
+            let mut runtime_context = core::ptr::null_mut();
+            assert_eq!(
+                crate::cranelift_runtime_value::hl_cranelift_context_create(
+                    10_000, 1_048_576, &mut runtime_context
+                ),
+                crate::cranelift_runtime_value::HL_RUNTIME_OK
+            );
+            assert_eq!(entry(runtime_context.cast::<c_void>()), 42.0);
+            let mut native_output = [0u8; 256];
+            let mut native_output_length = 0usize;
+            assert_eq!(
+                crate::cranelift_runtime_value::hl_cranelift_context_output_copy(
+                    runtime_context, native_output.as_mut_ptr(), native_output.len(),
+                    &mut native_output_length
+                ),
+                crate::cranelift_runtime_value::HL_RUNTIME_OK
+            );
+            assert_eq!(&native_output[..native_output_length], "12.5\ntrue\naé🙂\nArray([Number(1.0), Number(2.0)])\nMap([(String(\"k\"), Number(3.0))])\n".as_bytes());
+            assert_eq!(
+                crate::cranelift_runtime_value::hl_cranelift_context_destroy(runtime_context),
+                crate::cranelift_runtime_value::HL_RUNTIME_OK
+            );
+            // Differential check: the interpreter must produce the same module binding.
+            let mut evaluator = crate::evaluador::Evaluator::new();
+            evaluator.evaluate(&ast).expect("evaluate source with interpreter");
+            assert_eq!(
+                evaluator.get_var("result"),
+                Some(&crate::evaluador::Value::Number(42.0))
+            );
+            unsafe { dlclose(handle); }
+            let _ = std::fs::remove_file(shared);
+            let _ = std::fs::remove_file(object);
+        }
     }
 
     #[test]

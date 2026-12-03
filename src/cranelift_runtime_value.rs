@@ -23,6 +23,10 @@ pub const HL_RUNTIME_INVALID_UTF8: i32 = 9;
 pub const HL_RUNTIME_INVALID_INDEX: i32 = 10;
 pub const HL_RUNTIME_OUT_OF_BOUNDS: i32 = 11;
 pub const HL_RUNTIME_KEY_NOT_FOUND: i32 = 12;
+pub const HL_RUNTIME_END_OF_INPUT: i32 = 13;
+pub const HL_RUNTIME_IO_ERROR: i32 = 14;
+pub const HL_RUNTIME_PERMISSION_DENIED: i32 = 15;
+pub const HL_RUNTIME_INVALID_PATH: i32 = 16;
 
 /// C-compatible scalar. Number payloads are IEEE-754 f64 bits; Bool is 0 or 1.
 /// Reserved flags must be zero.
@@ -202,6 +206,7 @@ pub struct HlCraneliftContext {
     strings: Vec<Vec<u8>>,
     arrays: Vec<Vec<HlCraneliftValue>>,
     maps: Vec<Vec<(HlCraneliftValue, HlCraneliftValue)>>,
+    output: Vec<u8>,
     error_code: i32,
     error_len: usize,
     error_message: [u8; 128],
@@ -247,6 +252,7 @@ pub extern "C" fn hl_cranelift_context_create(
             strings: Vec::new(),
             arrays: Vec::new(),
             maps: Vec::new(),
+            output: Vec::new(),
             error_code: HL_RUNTIME_OK,
             error_len: 0,
             error_message: [0; 128],
@@ -337,6 +343,289 @@ pub extern "C" fn hl_cranelift_context_last_error(
         *out_length = context.error_len;
         *out_error_code = context.error_code;
     }
+    HL_RUNTIME_OK
+}
+
+fn io_read_line_with_reader<R: std::io::BufRead>(
+    context: &mut HlCraneliftContext,
+    reader: &mut R,
+    out_value: *mut HlCraneliftValue,
+) -> i32 {
+    if out_value.is_null() { return HL_RUNTIME_NULL_POINTER; }
+    match crate::stdlib_io::read_line(reader) {
+        Ok(line) => {
+            let context_ptr = context as *mut HlCraneliftContext;
+            let bytes = line.as_bytes();
+            let mut value = HlCraneliftValue::boolean(false);
+            let status = hl_cranelift_string_new(context_ptr, bytes.as_ptr(), bytes.len(), &mut value);
+            if status == HL_RUNTIME_OK {
+                unsafe { out_value.write(value); }
+            }
+            status
+        }
+        Err(crate::stdlib_io::ReadLineError::Eof) => {
+            context.set_error(HL_RUNTIME_END_OF_INPUT, b"io_read_line(): fin de entrada (EOF)");
+            HL_RUNTIME_END_OF_INPUT
+        }
+        Err(crate::stdlib_io::ReadLineError::TooLong) => {
+            context.set_error(HL_RUNTIME_RESOURCE_LIMIT, b"io_read_line(): la linea supera 65536 bytes");
+            HL_RUNTIME_RESOURCE_LIMIT
+        }
+        Err(crate::stdlib_io::ReadLineError::InvalidUtf8) => {
+            context.set_error(HL_RUNTIME_INVALID_UTF8, b"io_read_line(): la entrada no es UTF-8 valida");
+            HL_RUNTIME_INVALID_UTF8
+        }
+        Err(crate::stdlib_io::ReadLineError::Io(_)) => {
+            context.set_error(HL_RUNTIME_IO_ERROR, b"io_read_line(): error de lectura en stdin");
+            HL_RUNTIME_IO_ERROR
+        }
+    }
+}
+
+/// Read one UTF-8 line from stdin into a context-owned string handle.
+/// LF/CRLF, final unterminated lines, EOF and the 64 KiB limit share the
+/// interpreter's implementation in stdlib_io.
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_io_read_line(
+    context: *mut HlCraneliftContext,
+    out_value: *mut HlCraneliftValue,
+) -> i32 {
+    if context.is_null() || out_value.is_null() { return HL_RUNTIME_NULL_POINTER; }
+    let context = unsafe { &mut *context };
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
+    let stdin = std::io::stdin();
+    let mut input = stdin.lock();
+    io_read_line_with_reader(context, &mut input, out_value)
+}
+
+fn fs_error_status(error: &crate::stdlib_fs::FsError) -> i32 {
+    match error {
+        crate::stdlib_fs::FsError::Disabled(_) => HL_RUNTIME_PERMISSION_DENIED,
+        crate::stdlib_fs::FsError::InvalidPath(_) => HL_RUNTIME_INVALID_PATH,
+        crate::stdlib_fs::FsError::TooLarge(_) => HL_RUNTIME_RESOURCE_LIMIT,
+        crate::stdlib_fs::FsError::InvalidUtf8(_) => HL_RUNTIME_INVALID_UTF8,
+        crate::stdlib_fs::FsError::Open { .. } |
+        crate::stdlib_fs::FsError::Read { .. } |
+        crate::stdlib_fs::FsError::Create { .. } |
+        crate::stdlib_fs::FsError::Write { .. } => HL_RUNTIME_IO_ERROR,
+    }
+}
+
+fn fs_record_error(context: &mut HlCraneliftContext, error: crate::stdlib_fs::FsError) -> i32 {
+    let status = fs_error_status(&error);
+    let message = error.to_string();
+    context.set_error(status, message.as_bytes());
+    status
+}
+
+fn runtime_string<'a>(context: &'a HlCraneliftContext, value: &HlCraneliftValue) -> Result<&'a str, i32> {
+    let bytes = string_bytes(context, value)?;
+    core::str::from_utf8(bytes).map_err(|_| HL_RUNTIME_INVALID_UTF8)
+}
+
+fn fs_read_with_permission(
+    context: &mut HlCraneliftContext,
+    path_value: *const HlCraneliftValue,
+    out_value: *mut HlCraneliftValue,
+    allowed: bool,
+) -> i32 {
+    if path_value.is_null() || out_value.is_null() { return HL_RUNTIME_NULL_POINTER; }
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
+    let path_value = unsafe { *path_value };
+    let path = match runtime_string(context, &path_value) {
+        Ok(path) => path.to_string(),
+        Err(status) => return status,
+    };
+    let content = match crate::stdlib_fs::read_file_with_permission(&path, allowed) {
+        Ok(content) => content,
+        Err(error) => return fs_record_error(context, error),
+    };
+    let context_ptr = context as *mut HlCraneliftContext;
+    let bytes = content.as_bytes();
+    let mut value = HlCraneliftValue::boolean(false);
+    let status = hl_cranelift_string_new(context_ptr, bytes.as_ptr(), bytes.len(), &mut value);
+    if status == HL_RUNTIME_OK { unsafe { out_value.write(value); } }
+    status
+}
+
+fn fs_write_with_permission(
+    context: &mut HlCraneliftContext,
+    path_value: *const HlCraneliftValue,
+    content_value: *const HlCraneliftValue,
+    out_value: *mut HlCraneliftValue,
+    allowed: bool,
+) -> i32 {
+    if path_value.is_null() || content_value.is_null() || out_value.is_null() {
+        return HL_RUNTIME_NULL_POINTER;
+    }
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
+    let path_value = unsafe { *path_value };
+    let content_value = unsafe { *content_value };
+    let path = match runtime_string(context, &path_value) {
+        Ok(path) => path.to_string(),
+        Err(status) => return status,
+    };
+    let content = match runtime_string(context, &content_value) {
+        Ok(content) => content.to_string(),
+        Err(status) => return status,
+    };
+    if let Err(error) = crate::stdlib_fs::write_file_exclusive_with_permission(&path, &content, allowed) {
+        return fs_record_error(context, error);
+    }
+    unsafe { out_value.write(HlCraneliftValue::boolean(true)); }
+    HL_RUNTIME_OK
+}
+
+/// Read a UTF-8 file using the same permission, path and size contract as the
+/// interpreter. Filesystem access remains disabled unless HACKLANG_ALLOW_FS=1.
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_fs_read(
+    context: *mut HlCraneliftContext,
+    path_value: *const HlCraneliftValue,
+    out_value: *mut HlCraneliftValue,
+) -> i32 {
+    if context.is_null() { return HL_RUNTIME_NULL_POINTER; }
+    let context = unsafe { &mut *context };
+    fs_read_with_permission(
+        context, path_value, out_value,
+        crate::stdlib_fs::filesystem_permission_granted()
+    )
+}
+
+/// Create a file exclusively. Existing files are never overwritten.
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_fs_write(
+    context: *mut HlCraneliftContext,
+    path_value: *const HlCraneliftValue,
+    content_value: *const HlCraneliftValue,
+    out_value: *mut HlCraneliftValue,
+) -> i32 {
+    if context.is_null() { return HL_RUNTIME_NULL_POINTER; }
+    let context = unsafe { &mut *context };
+    fs_write_with_permission(
+        context, path_value, content_value, out_value,
+        crate::stdlib_fs::filesystem_permission_granted()
+    )
+}
+
+/// Maximum accumulated output per execution context (1 MiB).
+pub const HL_RUNTIME_MAX_OUTPUT_BYTES: usize = 1024 * 1024;
+
+fn append_debug_value(context: &HlCraneliftContext, value: HlCraneliftValue, depth: usize, output: &mut String) -> Result<(), i32> {
+    use core::fmt::Write as _;
+    if depth > 256 { return Err(HL_RUNTIME_RESOURCE_LIMIT); }
+    match value.tag {
+        HL_VALUE_NUMBER if value.flags == 0 => write!(output, "Number({:?})", f64::from_bits(value.payload)).map_err(|_| HL_RUNTIME_OUT_OF_MEMORY)?,
+        HL_VALUE_BOOL if value.flags == 0 && value.payload <= 1 => write!(output, "Bool({})", value.payload == 1).map_err(|_| HL_RUNTIME_OUT_OF_MEMORY)?,
+        HL_VALUE_STRING => {
+            let bytes = string_bytes(context, &value)?;
+            let text = core::str::from_utf8(bytes).map_err(|_| HL_RUNTIME_INVALID_UTF8)?;
+            write!(output, "String({:?})", text).map_err(|_| HL_RUNTIME_OUT_OF_MEMORY)?;
+        }
+        HL_VALUE_ARRAY => {
+            if value.flags != 0 || value.payload == 0 { return Err(HL_RUNTIME_MALFORMED_VALUE); }
+            let index = usize::try_from(value.payload - 1).map_err(|_| HL_RUNTIME_MALFORMED_VALUE)?;
+            let items = context.arrays.get(index).ok_or(HL_RUNTIME_MALFORMED_VALUE)?;
+            output.push_str("Array([");
+            for (position, item) in items.iter().enumerate() {
+                if position != 0 { output.push_str(", "); }
+                append_debug_value(context, *item, depth + 1, output)?;
+                if output.len() > HL_RUNTIME_MAX_OUTPUT_BYTES { return Err(HL_RUNTIME_RESOURCE_LIMIT); }
+            }
+            output.push_str("])");
+        }
+        HL_VALUE_MAP => {
+            let entries = map_entries(context, &value)?;
+            output.push_str("Map([");
+            for (position, (key, item)) in entries.iter().enumerate() {
+                if position != 0 { output.push_str(", "); }
+                output.push('(');
+                append_debug_value(context, *key, depth + 1, output)?;
+                output.push_str(", ");
+                append_debug_value(context, *item, depth + 1, output)?;
+                output.push(')');
+                if output.len() > HL_RUNTIME_MAX_OUTPUT_BYTES { return Err(HL_RUNTIME_RESOURCE_LIMIT); }
+            }
+            output.push_str("])");
+        }
+        HL_VALUE_NUMBER | HL_VALUE_BOOL => return Err(HL_RUNTIME_MALFORMED_VALUE),
+        _ => return Err(HL_RUNTIME_UNSUPPORTED_TAG),
+    }
+    if output.len() > HL_RUNTIME_MAX_OUTPUT_BYTES { return Err(HL_RUNTIME_RESOURCE_LIMIT); }
+    Ok(())
+}
+
+/// Append one value using the same scalar/string formatting as Evaluator::eval_print.
+/// Aggregate formatting is deliberately added only after its recursive representation
+/// has been specified and parity-tested.
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_print(
+    context: *mut HlCraneliftContext,
+    value: *const HlCraneliftValue,
+) -> i32 {
+    if context.is_null() || value.is_null() { return HL_RUNTIME_NULL_POINTER; }
+    let context = unsafe { &mut *context };
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
+    let value = unsafe { *value };
+    let mut rendered = match value.tag {
+        HL_VALUE_NUMBER if value.flags == 0 => format!("{}", f64::from_bits(value.payload)).into_bytes(),
+        HL_VALUE_BOOL if value.flags == 0 && value.payload <= 1 =>
+            if value.payload == 1 { b"true".to_vec() } else { b"false".to_vec() },
+        HL_VALUE_STRING => match string_bytes(context, &value) {
+            Ok(bytes) => bytes.to_vec(),
+            Err(status) => return status,
+        },
+        HL_VALUE_ARRAY | HL_VALUE_MAP => {
+            let mut debug = String::new();
+            if let Err(status) = append_debug_value(context, value, 0, &mut debug) { return status; }
+            debug.into_bytes()
+        }
+        HL_VALUE_BOOL | HL_VALUE_NUMBER => return HL_RUNTIME_MALFORMED_VALUE,
+        _ => return HL_RUNTIME_UNSUPPORTED_TAG,
+    };
+    let required = rendered.len().checked_add(1).ok_or(HL_RUNTIME_INVALID_LIMIT);
+    let required = match required { Ok(size) => size, Err(status) => return status };
+    if required > HL_RUNTIME_MAX_OUTPUT_BYTES.saturating_sub(context.output.len()) {
+        context.set_error(HL_RUNTIME_RESOURCE_LIMIT, b"runtime output budget exceeded");
+        return HL_RUNTIME_RESOURCE_LIMIT;
+    }
+    if context.output.try_reserve(required).is_err() { return HL_RUNTIME_OUT_OF_MEMORY; }
+    context.output.append(&mut rendered);
+    context.output.push(b'\n');
+    HL_RUNTIME_OK
+}
+
+/// Copy accumulated output into caller-owned storage. The buffer is unchanged
+/// when capacity is insufficient; output is not consumed by this operation.
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_context_output_copy(
+    context: *const HlCraneliftContext,
+    out_bytes: *mut u8,
+    capacity: usize,
+    out_length: *mut usize,
+) -> i32 {
+    if context.is_null() || out_length.is_null() { return HL_RUNTIME_NULL_POINTER; }
+    let context = unsafe { &*context };
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
+    if out_bytes.is_null() || capacity < context.output.len() {
+        return HL_RUNTIME_BUFFER_TOO_SMALL;
+    }
+    if !context.output.is_empty() {
+        unsafe { core::ptr::copy_nonoverlapping(context.output.as_ptr(), out_bytes, context.output.len()); }
+    }
+    unsafe { *out_length = context.output.len(); }
+    HL_RUNTIME_OK
+}
+
+/// Clear accumulated output after the host has consumed it.
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_context_output_clear(
+    context: *mut HlCraneliftContext,
+) -> i32 {
+    if context.is_null() { return HL_RUNTIME_NULL_POINTER; }
+    let context = unsafe { &mut *context };
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
+    context.output.clear();
     HL_RUNTIME_OK
 }
 
@@ -1450,6 +1739,132 @@ mod tests {
         let context_ref = unsafe { &*context };
         assert_eq!(context_ref.maps[0].len(), 0);
         assert_eq!(context_ref.heap_bytes, budget);
+        assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
+    }
+
+    #[test]
+    fn filesystem_runtime_reuses_shared_permission_and_exclusive_write_contract() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!("hacklang-cranelift-fs-{}-{id}", std::process::id()));
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join("value.txt").to_string_lossy().into_owned();
+        let content = "Hola ñ — 世界";
+        fn make_string(context: *mut HlCraneliftContext, text: &str) -> HlCraneliftValue {
+            let bytes = text.as_bytes();
+            let mut value = HlCraneliftValue::boolean(false);
+            assert_eq!(hl_cranelift_string_new(context, bytes.as_ptr(), bytes.len(), &mut value), HL_RUNTIME_OK);
+            value
+        }
+
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(100, 32_768, &mut context), HL_RUNTIME_OK);
+        let path_value = make_string(context, &path);
+        let content_value = make_string(context, content);
+        let content_bytes = content.as_bytes();
+
+        let mut write_result = HlCraneliftValue::boolean(false);
+        assert_eq!(fs_write_with_permission(unsafe { &mut *context }, &path_value, &content_value, &mut write_result, true), HL_RUNTIME_OK);
+        assert_eq!(write_result, HlCraneliftValue::boolean(true));
+
+        let mut read_result = HlCraneliftValue::boolean(false);
+        assert_eq!(fs_read_with_permission(unsafe { &mut *context }, &path_value, &mut read_result, true), HL_RUNTIME_OK);
+        let mut output = [0u8; 64];
+        let mut length = 0usize;
+        assert_eq!(hl_cranelift_string_copy(context, &read_result, output.as_mut_ptr(), output.len(), &mut length), HL_RUNTIME_OK);
+        assert_eq!(&output[..length], content_bytes);
+        assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
+
+        let mut denied_context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(100, 8192, &mut denied_context), HL_RUNTIME_OK);
+        let denied_path = make_string(denied_context, &path);
+        let mut untouched = HlCraneliftValue::number(99.0);
+        assert_eq!(fs_read_with_permission(unsafe { &mut *denied_context }, &denied_path, &mut untouched, false), HL_RUNTIME_PERMISSION_DENIED);
+        assert_eq!(untouched, HlCraneliftValue::number(99.0));
+        assert_eq!(hl_cranelift_context_destroy(denied_context), HL_RUNTIME_OK);
+
+        let mut overwrite_context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(100, 8192, &mut overwrite_context), HL_RUNTIME_OK);
+        let overwrite_path = make_string(overwrite_context, &path);
+        let overwrite_content = make_string(overwrite_context, content);
+        let mut untouched_write = HlCraneliftValue::boolean(false);
+        assert_eq!(fs_write_with_permission(unsafe { &mut *overwrite_context }, &overwrite_path, &overwrite_content, &mut untouched_write, true), HL_RUNTIME_IO_ERROR);
+        assert_eq!(untouched_write, HlCraneliftValue::boolean(false));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "Hola ñ — 世界");
+        assert_eq!(hl_cranelift_context_destroy(overwrite_context), HL_RUNTIME_OK);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn io_read_line_runtime_uses_shared_contract_and_preserves_output_on_eof() {
+        use std::io::Cursor;
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(100, 8192, &mut context), HL_RUNTIME_OK);
+        let mut output = HlCraneliftValue::number(99.0);
+        assert_eq!(io_read_line_with_reader(unsafe { &mut *context }, &mut Cursor::new(b"hola\r\n"), &mut output), HL_RUNTIME_OK);
+        assert_eq!(output.tag, HL_VALUE_STRING);
+        let mut bytes = [0u8; 16];
+        let mut length = 0usize;
+        assert_eq!(hl_cranelift_string_copy(context, &output, bytes.as_mut_ptr(), bytes.len(), &mut length), HL_RUNTIME_OK);
+        assert_eq!(&bytes[..length], b"hola");
+        assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
+
+        let mut eof_context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(100, 8192, &mut eof_context), HL_RUNTIME_OK);
+        let mut untouched = HlCraneliftValue::number(99.0);
+        assert_eq!(io_read_line_with_reader(unsafe { &mut *eof_context }, &mut Cursor::new([]), &mut untouched), HL_RUNTIME_END_OF_INPUT);
+        assert_eq!(untouched, HlCraneliftValue::number(99.0));
+        assert_eq!(hl_cranelift_context_destroy(eof_context), HL_RUNTIME_OK);
+    }
+
+    #[test]
+    fn print_runtime_formats_nested_arrays_and_maps_like_evaluator_debug() {
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(100, 32_768, &mut context), HL_RUNTIME_OK);
+        let text = b"x";
+        let mut string = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_string_new(context, text.as_ptr(), text.len(), &mut string), HL_RUNTIME_OK);
+        let items = [HlCraneliftValue::number(1.0), HlCraneliftValue::boolean(true), string];
+        let mut array = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_array_new(context, items.as_ptr(), items.len(), &mut array), HL_RUNTIME_OK);
+        let key_bytes = b"k";
+        let mut key = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_string_new(context, key_bytes.as_ptr(), key_bytes.len(), &mut key), HL_RUNTIME_OK);
+        let entries = [HlCraneliftMapEntry { key, value: array }];
+        let mut map = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_map_new(context, entries.as_ptr(), entries.len(), &mut map), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_print(context, &array), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_print(context, &map), HL_RUNTIME_OK);
+        let mut output = [0u8; 512];
+        let mut length = 0usize;
+        assert_eq!(hl_cranelift_context_output_copy(context, output.as_mut_ptr(), output.len(), &mut length), HL_RUNTIME_OK);
+        assert_eq!(
+            &output[..length],
+            b"Array([Number(1.0), Bool(true), String(\"x\")])\nMap([(String(\"k\"), Array([Number(1.0), Bool(true), String(\"x\")]))])\n"
+        );
+        assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
+    }
+
+    #[test]
+    fn print_runtime_buffers_scalars_and_utf8_strings() {
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(100, 8192, &mut context), HL_RUNTIME_OK);
+        let number = HlCraneliftValue::number(12.5);
+        let boolean = HlCraneliftValue::boolean(false);
+        let text = "aé🙂".as_bytes();
+        let mut string = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_string_new(context, text.as_ptr(), text.len(), &mut string), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_print(context, &number), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_print(context, &boolean), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_print(context, &string), HL_RUNTIME_OK);
+        let mut output = [0u8; 64];
+        let mut length = 0usize;
+        assert_eq!(hl_cranelift_context_output_copy(context, output.as_mut_ptr(), output.len(), &mut length), HL_RUNTIME_OK);
+        assert_eq!(&output[..length], "12.5\nfalse\naé🙂\n".as_bytes());
+        assert_eq!(hl_cranelift_context_output_clear(context), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_context_output_copy(context, output.as_mut_ptr(), output.len(), &mut length), HL_RUNTIME_OK);
+        assert_eq!(length, 0);
         assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
     }
 

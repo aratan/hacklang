@@ -35,12 +35,12 @@ impl fmt::Display for FsError {
     }
 }
 
-fn check_permission(operation: &'static str) -> Result<(), FsError> {
-    if std::env::var("HACKLANG_ALLOW_FS").ok().as_deref() == Some("1") {
-        Ok(())
-    } else {
-        Err(FsError::Disabled(operation))
-    }
+fn filesystem_permission_granted() -> bool {
+    std::env::var("HACKLANG_ALLOW_FS").ok().as_deref() == Some("1")
+}
+
+fn check_permission(operation: &'static str, allowed: bool) -> Result<(), FsError> {
+    if allowed { Ok(()) } else { Err(FsError::Disabled(operation)) }
 }
 
 fn check_path(path: &str, operation: &'static str) -> Result<(), FsError> {
@@ -53,7 +53,11 @@ fn check_path(path: &str, operation: &'static str) -> Result<(), FsError> {
 
 /// Read a UTF-8 file using the shared interpreter/runtime permission and size contract.
 pub fn read_file(path: &str) -> Result<String, FsError> {
-    check_permission("fs_read()")?;
+    read_file_with_permission(path, filesystem_permission_granted())
+}
+
+pub(crate) fn read_file_with_permission(path: &str, allowed: bool) -> Result<String, FsError> {
+    check_permission("fs_read()", allowed)?;
     check_path(path, "fs_read()")?;
     let file = File::open(path).map_err(|source| FsError::Open {
         operation: "fs_read()", path: path.to_string(), source,
@@ -67,7 +71,11 @@ pub fn read_file(path: &str) -> Result<String, FsError> {
 
 /// Create a new file exclusively. Existing files are never overwritten.
 pub fn write_file_exclusive(path: &str, content: &str) -> Result<(), FsError> {
-    check_permission("fs_write()")?;
+    write_file_exclusive_with_permission(path, content, filesystem_permission_granted())
+}
+
+pub(crate) fn write_file_exclusive_with_permission(path: &str, content: &str, allowed: bool) -> Result<(), FsError> {
+    check_permission("fs_write()", allowed)?;
     check_path(path, "fs_write()")?;
     if content.len() > MAX_FS_FILE_BYTES { return Err(FsError::TooLarge("fs_write()")); }
     let mut file = OpenOptions::new().write(true).create_new(true).open(path)
@@ -77,4 +85,45 @@ pub fn write_file_exclusive(path: &str, content: &str) -> Result<(), FsError> {
         return Err(FsError::Write { operation: "fs_write()", path: path.to_string(), source });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_CASE: AtomicU64 = AtomicU64::new(0);
+
+    fn isolated_path() -> (std::path::PathBuf, String) {
+        let id = NEXT_CASE.fetch_add(1, Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!("hacklang-shared-fs-{}-{id}", std::process::id()));
+        std::fs::create_dir(&directory).expect("create isolated filesystem directory");
+        let path = directory.join("value.txt").to_string_lossy().into_owned();
+        (directory, path)
+    }
+
+    #[test]
+    fn shared_filesystem_contract_reads_utf8_and_never_overwrites() {
+        let (directory, path) = isolated_path();
+        write_file_exclusive_with_permission(&path, "Hola ñ — 世界", true).unwrap();
+        assert_eq!(read_file_with_permission(&path, true).unwrap(), "Hola ñ — 世界");
+        assert!(matches!(
+            write_file_exclusive_with_permission(&path, "replacement", true),
+            Err(FsError::Create { .. })
+        ));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "Hola ñ — 世界");
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn shared_filesystem_contract_enforces_permission_path_and_size_limits() {
+        let (_, path) = isolated_path();
+        assert!(matches!(read_file_with_permission(&path, false), Err(FsError::Disabled("fs_read()"))));
+        assert!(matches!(write_file_exclusive_with_permission(&path, "x", false), Err(FsError::Disabled("fs_write()"))));
+        assert!(matches!(check_path("", "fs_read()"), Err(FsError::InvalidPath(_))));
+        assert!(matches!(check_path("bad\\0path", "fs_read()"), Err(FsError::InvalidPath(_))));
+        let oversized = "x".repeat(MAX_FS_FILE_BYTES + 1);
+        assert!(matches!(write_file_exclusive_with_permission(&path, &oversized, true), Err(FsError::TooLarge("fs_write()"))));
+        let _ = std::fs::remove_dir_all(std::path::Path::new(&path).parent().unwrap());
+    }
 }

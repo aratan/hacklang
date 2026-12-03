@@ -363,7 +363,7 @@ jobs:
           if [[ "$shared" == "1" ]]; then
             exec "$RUST_LLD" -flavor gnu "$crt_dir/crti.o" "$gcc_crt_dir/crtbeginS.o" "${args[@]}" "$gcc_crt_dir/crtendS.o" "$crt_dir/crtn.o"
           else
-            exec "$RUST_LLD" -flavor gnu "$crt_dir/Scrt1.o" "$crt_dir/crti.o" "$gcc_crt_dir/crtbeginS.o" "${args[@]}" "$gcc_crt_dir/crtendS.o" "$crt_dir/crtn.o"
+            exec "$RUST_LLD" -flavor gnu -dynamic-linker /lib64/ld-linux-x86-64.so.2 "$crt_dir/Scrt1.o" "$crt_dir/crti.o" "$gcc_crt_dir/crtbeginS.o" "${args[@]}" "$gcc_crt_dir/crtendS.o" "$crt_dir/crtn.o"
           fi
           EOF
           chmod +x "$linker_driver"

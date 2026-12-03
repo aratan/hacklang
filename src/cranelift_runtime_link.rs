@@ -314,14 +314,48 @@ mod tests {
         assert_eq!(empty_length, 0);
         assert_eq!(hl_cranelift_context_destroy(empty_context), 0);
 
+        // Execute HIR string-length lowering against the same standalone runtime.
+        // The literal contains three Unicode scalar values but seven UTF-8 bytes.
+        let string_expression = crate::hir::Expression {
+            id: crate::hir::ExprId(7),
+            kind: crate::hir::ExprKind::Length(Box::new(crate::hir::Expression {
+                id: crate::hir::ExprId(6),
+                kind: crate::hir::ExprKind::String("aé🙂".into()),
+            })),
+        };
+        let string_object = std::env::temp_dir().join(format!("{stem}-string.o"));
+        let string_shared = std::env::temp_dir().join(format!("{stem}-string.so"));
+        crate::cranelift_aggregates::emit_string_length_object(&string_expression, &string_object)
+            .expect("emit string-length HIR object");
+        let string_link = Command::new("ld")
+            .arg("-shared").arg("-o").arg(&string_shared).arg(&string_object)
+            .arg("-L").arg(&runtime_dir).arg("-lhacklang_cranelift_runtime")
+            .arg("-rpath").arg(&runtime_dir).output().expect("link string HIR object");
+        assert!(string_link.status.success(), "string HIR object link failed: {}",
+            String::from_utf8_lossy(&string_link.stderr));
+        let string_path = CString::new(string_shared.to_string_lossy().as_bytes()).unwrap();
+        let string_handle = unsafe { dlopen(string_path.as_ptr(), 2) };
+        assert!(!string_handle.is_null(), "dlopen failed for string HIR object");
+        let string_address = unsafe { dlsym(string_handle, hir_entry_name.as_ptr()) };
+        assert!(!string_address.is_null(), "string HIR hl_entry symbol missing");
+        let string_entry: unsafe extern "C" fn(*mut HlCraneliftContext, *mut usize) -> i32 =
+            unsafe { std::mem::transmute(string_address) };
+        let mut string_context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(100, 4096, &mut string_context), 0);
+        let mut string_length = usize::MAX;
+        assert_eq!(unsafe { string_entry(string_context, &mut string_length) }, 0);
+        assert_eq!(string_length, 3, "length counts Unicode scalar values, not UTF-8 bytes");
+        assert_eq!(hl_cranelift_context_destroy(string_context), 0);
+
         // Runtime errors must pass through unchanged and preserve the output.
         let mut invalid_output = 123usize;
         assert_eq!(unsafe { hir_entry(core::ptr::null_mut(), &mut invalid_output) }, 1);
         assert_eq!(invalid_output, 123);
 
+        assert_eq!(unsafe { dlclose(string_handle) }, 0);
         assert_eq!(unsafe { dlclose(empty_handle) }, 0);
         assert_eq!(unsafe { dlclose(hir_handle) }, 0);
-        for path in [&hir_object, &hir_shared, &empty_object, &empty_shared] {
+        for path in [&string_object, &string_shared, &hir_object, &hir_shared, &empty_object, &empty_shared] {
             std::fs::remove_file(path).expect("remove generated HIR artifact");
         }
         assert_eq!(unsafe { dlclose(handle) }, 0);

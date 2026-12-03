@@ -19,6 +19,167 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{default_libcall_names, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 
+
+#[derive(Clone, Copy)]
+struct RuntimeFunctionRefs {
+    array_new: cranelift_codegen::ir::FuncRef,
+    array_clone: cranelift_codegen::ir::FuncRef,
+    array_len: cranelift_codegen::ir::FuncRef,
+    array_get: cranelift_codegen::ir::FuncRef,
+    record_error: cranelift_codegen::ir::FuncRef,
+}
+
+fn record_runtime_status(
+    builder: &mut FunctionBuilder<'_>,
+    runtime_context: cranelift_codegen::ir::Value,
+    status: cranelift_codegen::ir::Value,
+    helpers: &RuntimeFunctionRefs,
+) {
+    // The context keeps the first failure. Calling this on success is harmless.
+    builder.ins().call(helpers.record_error, &[runtime_context, status]);
+}
+
+fn lower_array_literal(
+    builder: &mut FunctionBuilder<'_>,
+    runtime_context: cranelift_codegen::ir::Value,
+    items: &[Expression],
+    helpers: &RuntimeFunctionRefs,
+    pointer_type: cranelift_codegen::ir::Type,
+) -> Result<TypedValue, String> {
+    let mut literals = Vec::with_capacity(items.len());
+    let mut element_type = None;
+    for item in items {
+        let (tag, payload, ty) = match &item.kind {
+            ExprKind::Number(value) if value.is_finite() => (1u32, value.to_bits(), ValueType::Number),
+            ExprKind::Number(_) => return Err("NaN e infinito no están soportados en arrays Cranelift".into()),
+            ExprKind::Bool(value) => (2u32, u64::from(*value), ValueType::Bool),
+            _ => return Err("Los arrays locales Cranelift admiten inicialmente literales number/bool".into()),
+        };
+        if element_type.is_some_and(|previous| previous != ty) {
+            return Err("Los arrays locales Cranelift deben ser homogéneos".into());
+        }
+        element_type = Some(ty);
+        literals.push((tag, payload));
+    }
+    let array_type = match element_type.unwrap_or(ValueType::Number) {
+        ValueType::Number => ValueType::ArrayNumber,
+        ValueType::Bool => ValueType::ArrayBool,
+        _ => unreachable!(),
+    };
+
+    let output_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+    let output = builder.ins().stack_addr(pointer_type, output_slot, 0);
+    builder.ins().store(MemFlagsData::new(), builder.ins().iconst(types::I32, 4), output, 0);
+    builder.ins().store(MemFlagsData::new(), builder.ins().iconst(types::I32, 0), output, 4);
+    builder.ins().store(MemFlagsData::new(), builder.ins().iconst(types::I64, 0), output, 8);
+
+    let items_pointer = if literals.is_empty() {
+        builder.ins().iconst(pointer_type, 0)
+    } else {
+        let byte_count = literals.len().checked_mul(16).and_then(|n| u32::try_from(n).ok())
+            .ok_or("Array literal demasiado grande")?;
+        let items_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, byte_count, 3));
+        let base = builder.ins().stack_addr(pointer_type, items_slot, 0);
+        for (index, (tag, payload)) in literals.iter().enumerate() {
+            let offset = i32::try_from(index.checked_mul(16).ok_or("Array literal demasiado grande")?)
+                .map_err(|_| "Array literal demasiado grande")?;
+            let tag_value = builder.ins().iconst(types::I32, i64::from(*tag));
+            let flags_value = builder.ins().iconst(types::I32, 0);
+            let payload_value = builder.ins().iconst(types::I64, *payload as i64);
+            builder.ins().store(MemFlagsData::new(), tag_value, base, offset);
+            builder.ins().store(MemFlagsData::new(), flags_value, base, offset + 4);
+            builder.ins().store(MemFlagsData::new(), payload_value, base, offset + 8);
+        }
+        base
+    };
+    let length = builder.ins().iconst(pointer_type, literals.len() as i64);
+    let call = builder.ins().call(helpers.array_new, &[runtime_context, items_pointer, length, output]);
+    let status = builder.inst_results(call)[0];
+    record_runtime_status(builder, runtime_context, status, helpers);
+    Ok(TypedValue { value: output, ty: array_type })
+}
+
+fn clone_array_value(
+    builder: &mut FunctionBuilder<'_>,
+    runtime_context: cranelift_codegen::ir::Value,
+    source: cranelift_codegen::ir::Value,
+    ty: ValueType,
+    helpers: &RuntimeFunctionRefs,
+    pointer_type: cranelift_codegen::ir::Type,
+) -> TypedValue {
+    let output_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+    let output = builder.ins().stack_addr(pointer_type, output_slot, 0);
+    builder.ins().store(MemFlagsData::new(), builder.ins().iconst(types::I32, 4), output, 0);
+    builder.ins().store(MemFlagsData::new(), builder.ins().iconst(types::I32, 0), output, 4);
+    builder.ins().store(MemFlagsData::new(), builder.ins().iconst(types::I64, 0), output, 8);
+    let call = builder.ins().call(helpers.array_clone, &[runtime_context, source, output]);
+    let status = builder.inst_results(call)[0];
+    record_runtime_status(builder, runtime_context, status, helpers);
+    TypedValue { value: output, ty }
+}
+
+fn lower_array_length(
+    builder: &mut FunctionBuilder<'_>,
+    runtime_context: cranelift_codegen::ir::Value,
+    array: TypedValue,
+    helpers: &RuntimeFunctionRefs,
+    pointer_type: cranelift_codegen::ir::Type,
+) -> Result<TypedValue, String> {
+    if !matches!(array.ty, ValueType::ArrayNumber | ValueType::ArrayBool) {
+        return Err("len() requiere un array local number/bool".into());
+    }
+    let length_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let length_pointer = builder.ins().stack_addr(pointer_type, length_slot, 0);
+    builder.ins().store(MemFlagsData::new(), builder.ins().iconst(pointer_type, 0), length_pointer, 0);
+    let call = builder.ins().call(helpers.array_len, &[runtime_context, array.value, length_pointer]);
+    let status = builder.inst_results(call)[0];
+    record_runtime_status(builder, runtime_context, status, helpers);
+    let length = builder.ins().load(pointer_type, MemFlagsData::new(), length_pointer, 0);
+    let value = builder.ins().fcvt_from_uint(types::F64, length);
+    Ok(TypedValue { value, ty: ValueType::Number })
+}
+
+fn lower_array_index(
+    builder: &mut FunctionBuilder<'_>,
+    runtime_context: cranelift_codegen::ir::Value,
+    array: TypedValue,
+    index: TypedValue,
+    helpers: &RuntimeFunctionRefs,
+    pointer_type: cranelift_codegen::ir::Type,
+) -> Result<TypedValue, String> {
+    let result_type = match array.ty {
+        ValueType::ArrayNumber => ValueType::Number,
+        ValueType::ArrayBool => ValueType::Bool,
+        _ => return Err("La indexación requiere un array local number/bool".into()),
+    };
+    if index.ty != ValueType::Number {
+        return Err("El índice de array Cranelift debe ser number".into());
+    }
+    let index_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+    let index_pointer = builder.ins().stack_addr(pointer_type, index_slot, 0);
+    builder.ins().store(MemFlagsData::new(), builder.ins().iconst(types::I32, 1), index_pointer, 0);
+    builder.ins().store(MemFlagsData::new(), builder.ins().iconst(types::I32, 0), index_pointer, 4);
+    let index_bits = builder.ins().bitcast(types::I64, MemFlagsData::new(), index.value);
+    builder.ins().store(MemFlagsData::new(), index_bits, index_pointer, 8);
+
+    let output_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+    let output = builder.ins().stack_addr(pointer_type, output_slot, 0);
+    let tag = if result_type == ValueType::Number { 1 } else { 2 };
+    builder.ins().store(MemFlagsData::new(), builder.ins().iconst(types::I32, tag), output, 0);
+    builder.ins().store(MemFlagsData::new(), builder.ins().iconst(types::I32, 0), output, 4);
+    builder.ins().store(MemFlagsData::new(), builder.ins().iconst(types::I64, 0), output, 8);
+    let call = builder.ins().call(helpers.array_get, &[runtime_context, array.value, index_pointer, output]);
+    let status = builder.inst_results(call)[0];
+    record_runtime_status(builder, runtime_context, status, helpers);
+    let payload = builder.ins().load(types::I64, MemFlagsData::new(), output, 8);
+    let value = match result_type {
+        ValueType::Number => builder.ins().bitcast(types::F64, MemFlagsData::new(), payload),
+        ValueType::Bool => builder.ins().ireduce(types::I8, payload),
+        _ => unreachable!(),
+    };
+    Ok(TypedValue { value, ty: result_type })
+}
+
 fn collect_assigned(statements: &[Statement], assigned: &mut HashSet<BindingId>) {
     for statement in statements {
         match &statement.kind {
@@ -299,8 +460,32 @@ fn lower_expression_with_calls(
     arities: &HashMap<FunctionId, usize>,
     cell_ptrs: &HashMap<BindingId, cranelift_codegen::ir::Value>,
     function_captures: &HashMap<FunctionId, Vec<BindingId>>,
+    runtime_helpers: &RuntimeFunctionRefs,
+    pointer_type: cranelift_codegen::ir::Type,
 ) -> Result<TypedValue, String> {
     match &expression.kind {
+        ExprKind::Read(binding) if values.get(binding).is_some_and(|value| matches!(value.ty, ValueType::ArrayNumber | ValueType::ArrayBool)) => {
+            let value = values[binding];
+            Ok(clone_array_value(builder, runtime_context, value.value, value.ty, runtime_helpers, pointer_type))
+        }
+        ExprKind::Array(items) => lower_array_literal(builder, runtime_context, items, runtime_helpers, pointer_type),
+        ExprKind::Length(target) => {
+            let array = match &target.kind {
+                ExprKind::Read(binding) => values.get(binding).copied()
+                    .ok_or_else(|| format!("Array local no inicializado: BindingId {}", binding.0))?,
+                _ => lower_expression_with_calls(builder, runtime_context, target, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures, runtime_helpers, pointer_type)?,
+            };
+            lower_array_length(builder, runtime_context, array, runtime_helpers, pointer_type)
+        }
+        ExprKind::Index { target, index } => {
+            let array = match &target.kind {
+                ExprKind::Read(binding) => values.get(binding).copied()
+                    .ok_or_else(|| format!("Array local no inicializado: BindingId {}", binding.0))?,
+                _ => lower_expression_with_calls(builder, runtime_context, target, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures, runtime_helpers, pointer_type)?,
+            };
+            let index = lower_expression_with_calls(builder, runtime_context, index, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures, runtime_helpers, pointer_type)?;
+            lower_array_index(builder, runtime_context, array, index, runtime_helpers, pointer_type)
+        }
         ExprKind::Read(binding) if cell_ptrs.contains_key(binding) => {
             let pointer = cell_ptrs[binding];
             let value = builder.ins().load(types::F64, MemFlagsData::new(), pointer, 0);
@@ -327,7 +512,7 @@ fn lower_expression_with_calls(
                 lowered_args.push(pointer);
             }
             for argument in args {
-                let value = lower_expression_with_calls(builder, runtime_context, argument, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures)?;
+                let value = lower_expression_with_calls(builder, runtime_context, argument, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures, runtime_helpers, pointer_type)?;
                 if value.ty != ValueType::Number {
                     return Err("La primera ABI de funciones Cranelift solo admite parámetros number".into());
                 }
@@ -337,6 +522,7 @@ fn lower_expression_with_calls(
             let raw = builder.inst_results(call)[0];
             match target_return {
                 ValueType::Number => Ok(TypedValue { value: raw, ty: ValueType::Number }),
+                ValueType::ArrayNumber | ValueType::ArrayBool => Err("Las funciones Cranelift todavía no admiten retornos agregados".into()),
                 ValueType::Bool => {
                     let zero = builder.ins().f64const(0.0);
                     let predicate = builder.ins().fcmp(FloatCC::NotEqual, raw, zero);
@@ -399,6 +585,7 @@ fn lower_expression_with_calls(
             let result_cranelift_type = match yes_type {
                 ValueType::Number => types::F64,
                 ValueType::Bool => types::I8,
+                ValueType::ArrayNumber | ValueType::ArrayBool => pointer_type,
             };
             let then_block = builder.create_block();
             let else_block = builder.create_block();
@@ -604,6 +791,7 @@ pub fn emit_function_object(
                     let no = builder.ins().f64const(0.0);
                     builder.ins().select(truth, yes, no)
                 }
+                ValueType::ArrayNumber | ValueType::ArrayBool => return Err("No se pueden devolver arrays desde funciones Cranelift todavía".into()),
             };
             builder.ins().return_(&[result]);
             }

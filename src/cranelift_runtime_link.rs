@@ -504,7 +504,7 @@ mod tests {
             let program = hir::lower(&ast).expect("lower function source");
             let plan = memory::plan(&program);
             crate::cranelift_functions::emit_function_object(&program, &plan, object)
-                .unwrap_or_else(|error| panic!("emit failed for source {source:?}: {error}; bindings={:?}; functions={:?}", program.bindings, program.functions.iter().map(|function| (function.id, function.params.clone(), function.captures.clone(), function.body.clone())).collect::<Vec<_>>()));
+                .expect("emit function object");
             program
         }
 

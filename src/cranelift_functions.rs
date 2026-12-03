@@ -1935,6 +1935,13 @@ mod tests {
             assert!(!address.is_null(), "missing hl_entry symbol");
             let entry: extern "C" fn(*mut c_void) -> f64 = unsafe { std::mem::transmute(address) };
             assert_eq!(entry(core::ptr::null_mut()), 42.0);
+            // Differential check: the interpreter must produce the same module binding.
+            let mut evaluator = crate::evaluador::Evaluator::new();
+            evaluator.evaluate(&ast).expect("evaluate source with interpreter");
+            assert_eq!(
+                evaluator.get_var("result"),
+                Some(&crate::evaluador::Value::Number(42.0))
+            );
             unsafe { dlclose(handle); }
             let _ = std::fs::remove_file(shared);
             let _ = std::fs::remove_file(object);

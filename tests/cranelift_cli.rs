@@ -17,13 +17,12 @@ fn fixture(source: &str) -> (std::path::PathBuf, std::path::PathBuf) {
 
 fn hl() -> Command {
     Command::new(env!("CARGO_BIN_EXE_hl"))
-        .arg("cranelift-run")
 }
 
 #[test]
 fn runs_generated_native_code_and_prints_without_the_c_backend() {
     let (directory, source) = fixture("print 6 * 7;");
-    let output = hl().arg(&source).output().expect("run Cranelift CLI");
+    let output = hl().arg("cranelift-run").arg(&source).output().expect("run Cranelift CLI");
     assert!(output.status.success(), "stderr: {}", String::from_utf8_lossy(&output.stderr));
     assert_eq!(output.stdout, b"42\n");
     std::fs::remove_dir_all(directory).unwrap();
@@ -53,7 +52,7 @@ fn native_filesystem_builtins_reuse_permission_and_utf8_contract() {
     std::fs::write(&source, format!(
         "let ok = fs_write(\"{data}\", \"contenido UTF-8 ñ\"); print fs_read(\"{data}\");"
     )).unwrap();
-    let output = hl().arg(&source).env("HACKLANG_ALLOW_FS", "1")
+    let output = hl().arg("cranelift-run").arg(&source).env("HACKLANG_ALLOW_FS", "1")
         .output().expect("run filesystem builtin program");
     assert!(output.status.success(), "stderr: {}", String::from_utf8_lossy(&output.stderr));
     assert_eq!(output.stdout, "contenido UTF-8 ñ\n".as_bytes());

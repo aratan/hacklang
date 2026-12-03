@@ -192,6 +192,36 @@ fn lower_array_index(
     Ok(TypedValue { value, ty: result_type })
 }
 
+
+fn expression_uses_array_runtime(expression: &Expression) -> bool {
+    match &expression.kind {
+        ExprKind::Array(_) | ExprKind::Length(_) | ExprKind::Index { .. } => true,
+        ExprKind::Binary { left, right, .. } => expression_uses_array_runtime(left) || expression_uses_array_runtime(right),
+        ExprKind::Ternary { condition, when_true, when_false } =>
+            expression_uses_array_runtime(condition) || expression_uses_array_runtime(when_true) || expression_uses_array_runtime(when_false),
+        ExprKind::Map(entries) => entries.iter().any(|(key, value)|
+            expression_uses_array_runtime(key) || expression_uses_array_runtime(value)),
+        ExprKind::BuiltinCall { args, .. } | ExprKind::Call { args, .. } =>
+            args.iter().any(expression_uses_array_runtime),
+        _ => false,
+    }
+}
+
+fn statements_use_array_runtime(statements: &[Statement]) -> bool {
+    statements.iter().any(|statement| match &statement.kind {
+        StmtKind::Let { value, .. } | StmtKind::Assign { value, .. } | StmtKind::Print(value) | StmtKind::Return(value) =>
+            expression_uses_array_runtime(value),
+        StmtKind::IndexAssign { indices, value, .. } =>
+            indices.iter().any(expression_uses_array_runtime) || expression_uses_array_runtime(value),
+        StmtKind::Block { statements, .. } => statements_use_array_runtime(statements),
+        StmtKind::If { condition, then_body, else_body, .. } =>
+            expression_uses_array_runtime(condition) || statements_use_array_runtime(then_body) || statements_use_array_runtime(else_body),
+        StmtKind::While { condition, body, .. } =>
+            expression_uses_array_runtime(condition) || statements_use_array_runtime(body),
+        StmtKind::Break | StmtKind::Continue => false,
+    })
+}
+
 fn collect_assigned(statements: &[Statement], assigned: &mut HashSet<BindingId>) {
     for statement in statements {
         match &statement.kind {
@@ -472,22 +502,27 @@ fn lower_expression_with_calls(
     arities: &HashMap<FunctionId, usize>,
     cell_ptrs: &HashMap<BindingId, cranelift_codegen::ir::Value>,
     function_captures: &HashMap<FunctionId, Vec<BindingId>>,
-    runtime_helpers: &RuntimeFunctionRefs,
+    runtime_helpers: Option<&RuntimeFunctionRefs>,
     pointer_type: cranelift_codegen::ir::Type,
 ) -> Result<TypedValue, String> {
     match &expression.kind {
         ExprKind::Read(binding) if values.get(binding).is_some_and(|value| matches!(value.ty, ValueType::ArrayNumber | ValueType::ArrayBool)) => {
             let value = values[binding];
-            Ok(clone_array_value(builder, runtime_context, value.value, value.ty, runtime_helpers, pointer_type))
+            let helpers = runtime_helpers.ok_or_else(|| "Runtime Cranelift de arrays no declarado".to_string())?;
+            Ok(clone_array_value(builder, runtime_context, value.value, value.ty, helpers, pointer_type))
         }
-        ExprKind::Array(items) => lower_array_literal(builder, runtime_context, items, runtime_helpers, pointer_type),
+        ExprKind::Array(items) => {
+            let helpers = runtime_helpers.ok_or_else(|| "Runtime Cranelift de arrays no declarado".to_string())?;
+            lower_array_literal(builder, runtime_context, items, helpers, pointer_type)
+        },
         ExprKind::Length(target) => {
             let array = match &target.kind {
                 ExprKind::Read(binding) => values.get(binding).copied()
                     .ok_or_else(|| format!("Array local no inicializado: BindingId {}", binding.0))?,
                 _ => lower_expression_with_calls(builder, runtime_context, target, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures, runtime_helpers, pointer_type)?,
             };
-            lower_array_length(builder, runtime_context, array, runtime_helpers, pointer_type)
+            let helpers = runtime_helpers.ok_or_else(|| "Runtime Cranelift de arrays no declarado".to_string())?;
+            lower_array_length(builder, runtime_context, array, helpers, pointer_type)
         }
         ExprKind::Index { target, index } => {
             let array = match &target.kind {
@@ -496,7 +531,8 @@ fn lower_expression_with_calls(
                 _ => lower_expression_with_calls(builder, runtime_context, target, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures, runtime_helpers, pointer_type)?,
             };
             let index = lower_expression_with_calls(builder, runtime_context, index, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures, runtime_helpers, pointer_type)?;
-            lower_array_index(builder, runtime_context, array, index, runtime_helpers, pointer_type)
+            let helpers = runtime_helpers.ok_or_else(|| "Runtime Cranelift de arrays no declarado".to_string())?;
+            lower_array_index(builder, runtime_context, array, index, helpers, pointer_type)
         }
         ExprKind::Read(binding) if cell_ptrs.contains_key(binding) => {
             let pointer = cell_ptrs[binding];
@@ -686,31 +722,41 @@ pub fn emit_function_object(
     let mut module = ObjectModule::new(object_builder);
 
     let pointer_type = module.target_config().pointer_type();
-    let mut array_new_signature = module.make_signature();
-    array_new_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type)]);
-    array_new_signature.returns.push(AbiParam::new(types::I32));
-    let array_new_id = module.declare_function("hl_cranelift_array_new", Linkage::Import, &array_new_signature)
-        .map_err(|error| error.to_string())?;
-    let mut array_clone_signature = module.make_signature();
-    array_clone_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type)]);
-    array_clone_signature.returns.push(AbiParam::new(types::I32));
-    let array_clone_id = module.declare_function("hl_cranelift_array_clone", Linkage::Import, &array_clone_signature)
-        .map_err(|error| error.to_string())?;
-    let mut array_len_signature = module.make_signature();
-    array_len_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type)]);
-    array_len_signature.returns.push(AbiParam::new(types::I32));
-    let array_len_id = module.declare_function("hl_cranelift_array_len", Linkage::Import, &array_len_signature)
-        .map_err(|error| error.to_string())?;
-    let mut array_get_signature = module.make_signature();
-    array_get_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type)]);
-    array_get_signature.returns.push(AbiParam::new(types::I32));
-    let array_get_id = module.declare_function("hl_cranelift_array_get", Linkage::Import, &array_get_signature)
-        .map_err(|error| error.to_string())?;
-    let mut record_error_signature = module.make_signature();
-    record_error_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(types::I32)]);
-    record_error_signature.returns.push(AbiParam::new(types::I32));
-    let record_error_id = module.declare_function("hl_cranelift_context_record_error", Linkage::Import, &record_error_signature)
-        .map_err(|error| error.to_string())?;
+    let uses_array_runtime = program.functions.iter().any(|function|
+        function.body.expression.as_ref().is_some_and(expression_uses_array_runtime)
+            || statements_use_array_runtime(&function.body.statements));
+    let runtime_helper_ids = if uses_array_runtime {
+        let mut array_new_signature = module.make_signature();
+        array_new_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type)]);
+        array_new_signature.returns.push(AbiParam::new(types::I32));
+        let array_new_id = module.declare_function("hl_cranelift_array_new", Linkage::Import, &array_new_signature)
+            .map_err(|error| error.to_string())?;
+        let mut array_clone_signature = module.make_signature();
+        array_clone_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type)]);
+        array_clone_signature.returns.push(AbiParam::new(types::I32));
+        let array_clone_id = module.declare_function("hl_cranelift_array_clone", Linkage::Import, &array_clone_signature)
+            .map_err(|error| error.to_string())?;
+        let mut array_len_signature = module.make_signature();
+        array_len_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type)]);
+        array_len_signature.returns.push(AbiParam::new(types::I32));
+        let array_len_id = module.declare_function("hl_cranelift_array_len", Linkage::Import, &array_len_signature)
+            .map_err(|error| error.to_string())?;
+        let mut array_get_signature = module.make_signature();
+        array_get_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type)]);
+        array_get_signature.returns.push(AbiParam::new(types::I32));
+        let array_get_id = module.declare_function("hl_cranelift_array_get", Linkage::Import, &array_get_signature)
+            .map_err(|error| error.to_string())?;
+        let mut record_error_signature = module.make_signature();
+        record_error_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(types::I32)]);
+        record_error_signature.returns.push(AbiParam::new(types::I32));
+        let record_error_id = module.declare_function("hl_cranelift_context_record_error", Linkage::Import, &record_error_signature)
+            .map_err(|error| error.to_string())?;
+    
+    
+        Some((array_new_id, array_clone_id, array_len_id, array_get_id, record_error_id))
+    } else {
+        None
+    };
 
     let mut function_refs = HashMap::new();
     let mut signatures = HashMap::new();
@@ -744,13 +790,13 @@ pub fn emit_function_object(
             let local_function_refs: HashMap<_, _> = function_refs.iter()
                 .map(|(id, function_ref)| (*id, module.declare_func_in_func(*function_ref, builder.func)))
                 .collect();
-            let runtime_helpers = RuntimeFunctionRefs {
+            let runtime_helpers = runtime_helper_ids.map(|(array_new_id, array_clone_id, array_len_id, array_get_id, record_error_id)| RuntimeFunctionRefs {
                 array_new: module.declare_func_in_func(array_new_id, builder.func),
                 array_clone: module.declare_func_in_func(array_clone_id, builder.func),
                 array_len: module.declare_func_in_func(array_len_id, builder.func),
                 array_get: module.declare_func_in_func(array_get_id, builder.func),
                 record_error: module.declare_func_in_func(record_error_id, builder.func),
-            };
+            });
             let activation = &memory.function_activations[&function.id];
             let parameters = builder.block_params(entry).to_vec();
             let runtime_context = parameters[0];
@@ -801,14 +847,14 @@ pub fn emit_function_object(
             let result = match &function.body.expression {
                 Some(expression) => Some(lower_expression_with_calls(
                     &mut builder, runtime_context, expression, &values, &bindings, &returns, &local_function_refs,
-                    &arities, &cell_ptrs, &function_captures, &runtime_helpers, pointer_type
+                    &arities, &cell_ptrs, &function_captures, runtime_helpers.as_ref(), pointer_type
                 )?),
                 None => {
                     let mut loops: Vec<LoopBlocks> = Vec::new();
                     let mut lower_expr = |builder: &mut FunctionBuilder<'_>, expression: &Expression, values: &Values| {
                         lower_expression_with_calls(
                             builder, runtime_context, expression, values, &bindings, &returns, &local_function_refs,
-                            &arities, &cell_ptrs, &function_captures, &runtime_helpers, pointer_type
+                            &arities, &cell_ptrs, &function_captures, runtime_helpers.as_ref(), pointer_type
                         )
                     };
                     let mut write_binding = |builder: &mut FunctionBuilder<'_>, binding: BindingId, lowered: TypedValue, values: &mut Values| {

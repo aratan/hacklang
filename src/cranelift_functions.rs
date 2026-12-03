@@ -2025,6 +2025,23 @@ mod tests {
 
 
     #[test]
+    fn io_read_line_builtin_lowers_to_standalone_runtime_import() {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            let object = compile("let line = io_read_line(); print line;");
+            let symbols = std::process::Command::new("nm")
+                .arg("-u")
+                .arg(&object)
+                .output()
+                .expect("inspect generated object imports");
+            assert!(symbols.status.success(), "nm failed: {}", String::from_utf8_lossy(&symbols.stderr));
+            let undefined = String::from_utf8_lossy(&symbols.stdout);
+            assert!(undefined.contains("hl_cranelift_io_read_line"), "missing builtin runtime import: {undefined}");
+            let _ = std::fs::remove_file(object);
+        }
+    }
+
+    #[test]
     #[ignore = "requires the standalone Cranelift runtime; invoked explicitly by CI"]
     fn module_entrypoint_calls_numeric_and_boolean_functions() {
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

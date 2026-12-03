@@ -47,6 +47,7 @@ int32_t hl_cranelift_context_create(
 );
 int32_t hl_cranelift_context_destroy(HlCraneliftContext *context);
 int32_t hl_cranelift_context_consume_step(HlCraneliftContext *context);
+int32_t hl_cranelift_context_record_error(HlCraneliftContext *context, int32_t error_code);
 int32_t hl_cranelift_context_last_error(
     const HlCraneliftContext *context,
     uint8_t *out_message,

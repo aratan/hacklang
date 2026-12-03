@@ -333,7 +333,40 @@ jobs:
           command -v ld
           gcc_lib_dir="$(find /usr/lib/gcc/x86_64-linux-gnu -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
           test -d "$gcc_lib_dir"
-          echo "RUSTFLAGS=-C linker-flavor=ld.lld -C linker=$rust_lld -C link-arg=-L/usr/lib/x86_64-linux-gnu -C link-arg=-L$gcc_lib_dir" >> "$GITHUB_ENV"
+          linker_driver="$RUNNER_TEMP/rust-lld-driver"
+          cat > "$linker_driver" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          args=()
+          for arg in "$@"; do
+            case "$arg" in
+              -Wl,*)
+                rest="${arg#-Wl,}"
+                IFS=',' read -r -a parts <<< "$rest"
+                args+=("${parts[@]}")
+                ;;
+              -m64) args+=("-m" "elf_x86_64") ;;
+              -pthread) args+=("-lpthread") ;;
+              -rdynamic) args+=("--export-dynamic") ;;
+              -fuse-ld=*) ;;
+              *) args+=("$arg") ;;
+            esac
+          done
+          crt_dir="/usr/lib/x86_64-linux-gnu"
+          gcc_crt_dir="$(find /usr/lib/gcc/x86_64-linux-gnu -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          shared=0
+          for arg in "${args[@]}"; do
+            if [[ "$arg" == "-shared" ]]; then shared=1; fi
+          done
+          if [[ "$shared" == "1" ]]; then
+            exec "$RUST_LLD" -flavor gnu "$crt_dir/crti.o" "$gcc_crt_dir/crtbeginS.o" "${args[@]}" "$gcc_crt_dir/crtendS.o" "$crt_dir/crtn.o"
+          else
+            exec "$RUST_LLD" -flavor gnu "$crt_dir/Scrt1.o" "$crt_dir/crti.o" "$gcc_crt_dir/crtbeginS.o" "${args[@]}" "$gcc_crt_dir/crtendS.o" "$crt_dir/crtn.o"
+          fi
+          EOF
+          chmod +x "$linker_driver"
+          echo "RUST_LLD=$rust_lld" >> "$GITHUB_ENV"
+          echo "RUSTFLAGS=-C linker-flavor=gcc -C linker=$linker_driver -C link-arg=-L/usr/lib/x86_64-linux-gnu -C link-arg=-L$gcc_lib_dir" >> "$GITHUB_ENV"
           echo "HACKLANG_DIRECT_LINKER=1" >> "$GITHUB_ENV"
           echo "PATH=$PATH" >> "$GITHUB_ENV"
       - name: Build and test standalone runtime without C compiler

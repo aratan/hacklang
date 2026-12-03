@@ -78,4 +78,24 @@ mod runtime_contract_tests {
 
         assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
     }
+    #[test]
+    fn generated_function_errors_are_sticky_and_retrievable() {
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(100, 4096, &mut context), HL_RUNTIME_OK);
+
+        assert_eq!(hl_cranelift_context_record_error(context, HL_RUNTIME_OUT_OF_BOUNDS), HL_RUNTIME_OUT_OF_BOUNDS);
+        assert_eq!(hl_cranelift_context_record_error(context, HL_RUNTIME_INVALID_INDEX), HL_RUNTIME_OUT_OF_BOUNDS);
+
+        let mut message = [0u8; 128];
+        let mut length = 0usize;
+        let mut code = HL_RUNTIME_OK;
+        assert_eq!(
+            hl_cranelift_context_last_error(context, message.as_mut_ptr(), message.len(), &mut length, &mut code),
+            HL_RUNTIME_OK
+        );
+        assert_eq!(code, HL_RUNTIME_OUT_OF_BOUNDS);
+        assert!(length > 0);
+        assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
+    }
+
 }

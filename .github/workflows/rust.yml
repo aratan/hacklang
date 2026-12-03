@@ -44,8 +44,9 @@ jobs:
           nm -D "$runtime" | grep -q ' T hl_cranelift_string_index'
           nm -D "$runtime" | grep -q ' T hl_cranelift_map_new'
           nm -D "$runtime" | grep -q ' T hl_cranelift_map_get'
+          nm -D "$runtime" | grep -q ' T hl_cranelift_map_len'
           cargo test cranelift_runtime_link::tests::generated_cranelift_object_calls_standalone_runtime_and_returns_13 -- --ignored
-          cargo test cranelift_runtime_link::tests::generated_function_executes_local_arrays_and_propagates_runtime_errors -- --ignored
+          cargo test cranelift_runtime_link::tests::generated_function_executes_local_aggregates_and_propagates_runtime_errors -- --ignored
       - name: Verify Cranelift scalar C ABI
         shell: bash
         run: |

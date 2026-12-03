@@ -26,6 +26,7 @@ mod cranelift_functions;
 mod cranelift_runtime;
 mod cranelift_runtime_value;
 mod cranelift_runtime_link;
+mod cranelift_aggregates;
 
 #[cfg(test)]
 mod frontend_fuzz;

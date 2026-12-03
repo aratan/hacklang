@@ -35,6 +35,7 @@ pub(crate) fn lower_statements_with(
     loops: &mut Vec<LoopBlocks>,
     lower_expr: &mut dyn FnMut(&mut FunctionBuilder<'_>, &crate::hir::Expression, &Values) -> Result<TypedValue, String>,
     write_binding: &mut dyn FnMut(&mut FunctionBuilder<'_>, crate::hir::BindingId, TypedValue, &mut Values) -> Result<(), String>,
+    write_index: &mut dyn FnMut(&mut FunctionBuilder<'_>, crate::hir::BindingId, &[crate::hir::Expression], &crate::hir::Expression, &mut Values) -> Result<(), String>,
 ) -> Result<bool, String> {
     use crate::hir::StmtKind;
     let mut reachable = true;
@@ -51,9 +52,12 @@ pub(crate) fn lower_statements_with(
                 let lowered = lower_expr(builder, value, values)?;
                 write_binding(builder, *binding, lowered, values)?;
             }
+            StmtKind::IndexAssign { binding, indices, value } => {
+                write_index(builder, *binding, indices, value, values)?;
+            }
             StmtKind::Block { statements, .. } => {
                 let visible: std::collections::HashSet<_> = values.keys().copied().collect();
-                reachable = lower_statements_with(builder, statements, values, loops, lower_expr, write_binding)?;
+                reachable = lower_statements_with(builder, statements, values, loops, lower_expr, write_binding, write_index)?;
                 values.retain(|binding, _| visible.contains(binding));
             }
             StmtKind::If { condition, then_body, else_body, .. } => {
@@ -80,7 +84,7 @@ pub(crate) fn lower_statements_with(
                 builder.switch_to_block(then_block);
                 builder.seal_block(then_block);
                 let mut then_values = values.clone();
-                let then_reachable = lower_statements_with(builder, then_body, &mut then_values, loops, lower_expr, write_binding)?;
+                let then_reachable = lower_statements_with(builder, then_body, &mut then_values, loops, lower_expr, write_binding, write_index)?;
                 if then_reachable {
                     let args = block_arguments(&then_values, &visible)?;
                     builder.ins().jump(merge_block, &args);
@@ -89,7 +93,7 @@ pub(crate) fn lower_statements_with(
                 builder.switch_to_block(else_block);
                 builder.seal_block(else_block);
                 let mut else_values = values.clone();
-                let else_reachable = lower_statements_with(builder, else_body, &mut else_values, loops, lower_expr, write_binding)?;
+                let else_reachable = lower_statements_with(builder, else_body, &mut else_values, loops, lower_expr, write_binding, write_index)?;
                 if else_reachable {
                     let args = block_arguments(&else_values, &visible)?;
                     builder.ins().jump(merge_block, &args);
@@ -152,7 +156,7 @@ pub(crate) fn lower_statements_with(
                 builder.seal_block(body_block);
                 loops.push(LoopBlocks { header, exit, carried: carried.clone() });
                 let mut body_values = header_values.clone();
-                let body_reachable = lower_statements_with(builder, body, &mut body_values, loops, lower_expr, write_binding)?;
+                let body_reachable = lower_statements_with(builder, body, &mut body_values, loops, lower_expr, write_binding, write_index)?;
                 loops.pop();
                 if body_reachable {
                     let backedge_args = block_arguments(&body_values, &carried)?;
@@ -220,7 +224,10 @@ fn lower_statements(
         values.insert(binding, value);
         Ok(())
     };
-    lower_statements_with(builder, statements, values, loops, &mut lower_expr, &mut write_binding)
+    let mut write_index = |_: &mut FunctionBuilder<'_>, _binding: crate::hir::BindingId, _indices: &[crate::hir::Expression], _value: &crate::hir::Expression, _values: &mut Values| {
+        Err("IndexAssign todavía no está disponible en este lowering Cranelift".into())
+    };
+    lower_statements_with(builder, statements, values, loops, &mut lower_expr, &mut write_binding, &mut write_index)
 }
 
 /// Emit an object exporting hl_entry() -> f64 from an existing HIR statement list.

@@ -40,7 +40,7 @@ Contract:
 - Strings preserve embedded NUL bytes, reject invalid UTF-8, compare by byte content, expose Unicode-scalar length/indexing (matching Rust chars().count()/nth()) and can be copied into caller-owned buffers.
 - Arrays are heterogeneous over Number/Bool/String/Array/Map, support creation, deep clone, length, truthiness, get, set and recursive equality. Construction, retrieval and assignment deep-clone nested aggregates to preserve the interpreter's Vec<Value> copy semantics.
 - Maps preserve ordered key/value entries and duplicate keys, support creation, deep clone, length, truthiness, get, set/update and recursive equality. Lookup returns the first matching key; assignment updates the first match or appends a new pair, matching the interpreter's ordered Vec semantics.
-- Exported helpers cover context creation/destruction, step-budget accounting, diagnostic retrieval, string creation/truthiness/equality/copy/length/indexing, array creation/deep clone/length/truthiness/get/set/recursive equality, map creation/deep clone/length/truthiness/get/set/recursive equality, scalar truthiness/equality and Number add/subtract/multiply/divide.
+- Exported helpers cover context creation/destruction, step-budget accounting, sticky generated-function error recording, diagnostic retrieval, string creation/truthiness/equality/copy/length/indexing, array creation/deep clone/length/truthiness/get/set/recursive equality, map creation/deep clone/length/truthiness/get/set/recursive equality, scalar truthiness/equality and Number add/subtract/multiply/divide.
 - Context, string, array and map construction/copy/index operations may allocate host memory but never trigger collection. No helper retains borrowed input pointers or requires GC roots. Output slots are written only after validation/allocation succeeds.
 - Rust compile-time assertions and tests pin value/map-entry layout, scalar semantics, nested aggregate copy behavior, malformed values and failure atomicity.
 - C static assertions independently pin the value and map-entry layouts. CI builds the cdylib, links a C caller against it and executes the smoke test.
@@ -78,7 +78,9 @@ The manifest deliberately leaves undecided:
 - [x] Add an opaque context, evaluation-step budget and bounded diagnostic transport.
 - [x] Add a context byte budget for string payloads and per-handle descriptors.
 - [ ] Validate execution of actual HIR-generated array/string length and literal-array indexing objects against the standalone runtime in Linux x86_64 CI (including out-of-bounds error propagation and output preservation; current HEAD CI pending).
-- [x] Thread a hidden runtime-context pointer through generated function signatures and forward it across direct calls; runtime-helper use and diagnostic propagation from functions remain pending.
+- [x] Thread a hidden runtime-context pointer through generated function signatures and forward it across direct calls.
+- [x] Add a sticky context-error recorder so generated functions can report helper failures without changing the current scalar return ABI.
+- [ ] Connect aggregate helper calls to function-local activation slots and propagate the sticky error to the outer invocation.
 - [x] Add context-owned UTF-8 strings with byte-budget enforcement and C ABI tests.
 - [x] Add heterogeneous value-copy arrays with nested deep clone, indexed get/set, recursive equality and byte-budget enforcement.
 - [x] Add ordered maps with deep-copy semantics, recursive key equality, first-match lookup/update, insertion and byte-budget enforcement.

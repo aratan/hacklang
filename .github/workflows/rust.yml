@@ -320,27 +320,8 @@ jobs:
             fi
           done
           if ((${#packages[@]})); then sudo apt-get purge -y "${packages[@]}"; fi
-          # Keep only linker inputs/runtime development files, not a C compiler.
-          libgcc_dev="$(apt-cache pkgnames | grep -E '^libgcc-[0-9]+-dev
-          for compiler in cc gcc g++ c++ clang clang++; do
-            if command -v "$compiler" >/dev/null 2>&1 && test -x "$(command -v "$compiler")"; then
-              echo "C compiler still available: $compiler ($(command -v "$compiler"))" >&2
-              exit 1
-            fi
-          done
-          command -v ld
-          echo "RUSTFLAGS=-C linker-flavor=ld.lld -C linker=$rust_lld" >> "$GITHUB_ENV"
-          echo "HACKLANG_DIRECT_LINKER=1" >> "$GITHUB_ENV"
-          echo "PATH=$PATH" >> "$GITHUB_ENV"
-      - name: Build and test standalone runtime without C compiler
-        run: |
-          cargo test --manifest-path runtime/cranelift/Cargo.toml --target-dir target/cranelift-runtime
-          cargo build --manifest-path runtime/cranelift/Cargo.toml --release --target-dir target/cranelift-runtime
-      - name: Execute native Cranelift CLI builtins without C compiler
-        run: cargo test --test cranelift_cli
- | sort -V | tail -n 1)"
-          test -n "$libgcc_dev"
-          sudo apt-get install -y libc6-dev "$libgcc_dev"
+          # libc6-dev and libgcc-15-dev provide link inputs, not C compilers.
+          sudo apt-get install -y libc6-dev libgcc-15-dev
           export PATH="$HOME/.cargo/bin:/usr/bin:/bin"
           for compiler in cc gcc g++ c++ clang clang++; do
             if command -v "$compiler" >/dev/null 2>&1 && test -x "$(command -v "$compiler")"; then

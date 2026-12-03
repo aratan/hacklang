@@ -1631,6 +1631,28 @@ mod tests {
     }
 
     #[test]
+    fn io_read_line_runtime_uses_shared_contract_and_preserves_output_on_eof() {
+        use std::io::Cursor;
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(100, 8192, &mut context), HL_RUNTIME_OK);
+        let mut output = HlCraneliftValue::number(99.0);
+        assert_eq!(io_read_line_with_reader(unsafe { &mut *context }, &mut Cursor::new(b"hola\r\n"), &mut output), HL_RUNTIME_OK);
+        assert_eq!(output.tag, HL_VALUE_STRING);
+        let mut bytes = [0u8; 16];
+        let mut length = 0usize;
+        assert_eq!(hl_cranelift_string_copy(context, &output, bytes.as_mut_ptr(), bytes.len(), &mut length), HL_RUNTIME_OK);
+        assert_eq!(&bytes[..length], b"hola");
+        assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
+
+        let mut eof_context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(100, 8192, &mut eof_context), HL_RUNTIME_OK);
+        let mut untouched = HlCraneliftValue::number(99.0);
+        assert_eq!(io_read_line_with_reader(unsafe { &mut *eof_context }, &mut Cursor::new([]), &mut untouched), HL_RUNTIME_END_OF_INPUT);
+        assert_eq!(untouched, HlCraneliftValue::number(99.0));
+        assert_eq!(hl_cranelift_context_destroy(eof_context), HL_RUNTIME_OK);
+    }
+
+    #[test]
     fn print_runtime_formats_nested_arrays_and_maps_like_evaluator_debug() {
         let mut context = core::ptr::null_mut();
         assert_eq!(hl_cranelift_context_create(100, 32_768, &mut context), HL_RUNTIME_OK);

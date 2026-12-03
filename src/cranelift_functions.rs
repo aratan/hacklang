@@ -2012,6 +2012,27 @@ mod tests {
                 .find(|binding| binding.name == "result")
                 .expect("module result binding")
                 .id;
+            // Exercise aggregate Print through the actual generated module entrypoint.
+            program.statements.push(Statement {
+                id: StmtId(89_998),
+                kind: StmtKind::Print(Expression {
+                    id: ExprId(89_998),
+                    kind: ExprKind::Array(vec![
+                        Expression { id: ExprId(89_998), kind: ExprKind::Number(1.0) },
+                        Expression { id: ExprId(89_999), kind: ExprKind::Number(2.0) },
+                    ]),
+                }),
+            });
+            program.statements.push(Statement {
+                id: StmtId(89_997),
+                kind: StmtKind::Print(Expression {
+                    id: ExprId(89_997),
+                    kind: ExprKind::Map(vec![(
+                        Expression { id: ExprId(89_996), kind: ExprKind::String("k".into()) },
+                        Expression { id: ExprId(89_995), kind: ExprKind::Number(3.0) },
+                    )]),
+                }),
+            });
             // Reuse the same synthetic module-return convention as the existing
             // control-flow differential tests, without changing source syntax.
             program.statements.push(Statement {
@@ -2077,7 +2098,7 @@ mod tests {
                 ),
                 crate::cranelift_runtime_value::HL_RUNTIME_OK
             );
-            assert_eq!(&native_output[..native_output_length], "12.5\ntrue\naé🙂\n".as_bytes());
+            assert_eq!(&native_output[..native_output_length], "12.5\ntrue\naé🙂\nArray([Number(1.0), Number(2.0)])\nMap([(String(\"k\"), Number(3.0))])\n".as_bytes());
             assert_eq!(
                 crate::cranelift_runtime_value::hl_cranelift_context_destroy(runtime_context),
                 crate::cranelift_runtime_value::HL_RUNTIME_OK

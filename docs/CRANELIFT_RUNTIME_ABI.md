@@ -1,6 +1,6 @@
 # Cranelift runtime ABI
 
-Status: **The standalone Rust runtime and C ABI cover scalar values, UTF-8 strings, value-copy arrays/maps and execution-context budgets. Cranelift HIR lowering now emits `Length(Array([Number|Bool literals]))`. An ignored Linux x86_64 integration test links and executes the actual HIR-generated object against the shared runtime, checking non-empty and empty arrays plus error propagation. CI run #1862 is in progress for HEAD `2fe872abf9f1d821d9764642a274cf8026d908f3`; do not treat this increment as validated until that run passes.**
+Status: **The standalone Rust runtime and C ABI cover scalar values, UTF-8 strings, value-copy arrays/maps and execution-context budgets. Cranelift HIR lowering emits `Length(Array([Number|Bool literals]))` and `Length(String(literal))`. The ignored Linux x86_64 integration test links and executes the actual HIR-generated objects against the shared runtime: non-empty and empty arrays, Unicode string scalar length, and error propagation. CI for the current HEAD `3c5e747a648165f024fc1e49c1d6227a72f7d3a8` is pending; do not treat this increment as validated until it passes.**
 
 The C backend remains the product backend. The Cranelift object emitters remain isolated from `hl run` and `hl build`.
 
@@ -45,7 +45,7 @@ Contract:
 - Rust compile-time assertions and tests pin value/map-entry layout, scalar semantics, nested aggregate copy behavior, malformed values and failure atomicity.
 - C static assertions independently pin the value and map-entry layouts. CI builds the cdylib, links a C caller against it and executes the smoke test.
 
-This ABI covers Number/Bool, context lifecycle/diagnostics, immutable UTF-8 strings, value-copy arrays and ordered maps. GC roots, closures, function values and full language-level aggregate integration remain undefined. The generated Cranelift objects call the Number add helper, context step-budget helper and aggregate helpers. The new HIR integration test executes the object emitted by `emit_array_length_object` itself (not a forwarding stub), links it against the standalone runtime, and checks: a two-item Number/Bool array returns length 2; an empty array returns 0; a null runtime context returns `HL_RUNTIME_NULL_POINTER` unchanged and leaves the caller's output slot untouched. The C client exercises context diagnostics. CI run #1862 must pass before these runtime-execution claims are considered validated.
+This ABI covers Number/Bool, context lifecycle/diagnostics, immutable UTF-8 strings, value-copy arrays and ordered maps. GC roots, closures, function values and full language-level aggregate integration remain undefined. The generated Cranelift objects call the Number add helper, context step-budget helper and aggregate helpers. The HIR integration test executes objects emitted by `emit_array_length_object` and `emit_string_length_object` themselves (not forwarding stubs), linked against the standalone runtime. It checks: a two-item Number/Bool array returns length 2; an empty array returns 0; the string `aé🙂` returns Unicode-scalar length 3 (not UTF-8 byte length 7); a null runtime context returns `HL_RUNTIME_NULL_POINTER` unchanged and leaves the caller's output slot untouched. The C client exercises context diagnostics. CI for HEAD `3c5e747a648165f024fc1e49c1d6227a72f7d3a8` must pass before these runtime-execution claims are considered validated.
 
 ## Helper manifest and remaining proposals
 
@@ -77,7 +77,7 @@ The manifest deliberately leaves undecided:
 - [x] Validate the generated-object call to the context step helper in Linux x86_64 CI (run #1724, HEAD `e47343885e93d4054837ee388b3c683d2cec114c`).
 - [x] Add an opaque context, evaluation-step budget and bounded diagnostic transport.
 - [x] Add a context byte budget for string payloads and per-handle descriptors.
-- [ ] Validate execution of the actual HIR-generated aggregate object against the standalone runtime in Linux x86_64 CI (non-empty, empty and error-propagation cases added; run #1862 pending).\n- [ ] Propagate runtime context and diagnostics through general generated HackLang functions.
+- [ ] Validate execution of actual HIR-generated array and string objects against the standalone runtime in Linux x86_64 CI (non-empty, empty, Unicode scalar length and error-propagation cases added; current HEAD CI pending).\n- [ ] Propagate runtime context and diagnostics through general generated HackLang functions.
 - [x] Add context-owned UTF-8 strings with byte-budget enforcement and C ABI tests.
 - [x] Add heterogeneous value-copy arrays with nested deep clone, indexed get/set, recursive equality and byte-budget enforcement.
 - [x] Add ordered maps with deep-copy semantics, recursive key equality, first-match lookup/update, insertion and byte-budget enforcement.

@@ -33,10 +33,6 @@ struct RuntimeFunctionRefs {
     map_clone: cranelift_codegen::ir::FuncRef,
     map_len: cranelift_codegen::ir::FuncRef,
     map_get: cranelift_codegen::ir::FuncRef,
-    map_new: cranelift_codegen::ir::FuncRef,
-    map_clone: cranelift_codegen::ir::FuncRef,
-    map_len: cranelift_codegen::ir::FuncRef,
-    map_get: cranelift_codegen::ir::FuncRef,
     record_error: cranelift_codegen::ir::FuncRef,
 }
 

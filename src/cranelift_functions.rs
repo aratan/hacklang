@@ -112,9 +112,12 @@ fn clone_array_value(
 ) -> TypedValue {
     let output_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
     let output = builder.ins().stack_addr(pointer_type, output_slot, 0);
-    builder.ins().store(MemFlagsData::new(), builder.ins().iconst(types::I32, 4), output, 0);
-    builder.ins().store(MemFlagsData::new(), builder.ins().iconst(types::I32, 0), output, 4);
-    builder.ins().store(MemFlagsData::new(), builder.ins().iconst(types::I64, 0), output, 8);
+    let init_tag = builder.ins().iconst(types::I32, 4);
+    builder.ins().store(MemFlagsData::new(), init_tag, output, 0);
+    let init_flags = builder.ins().iconst(types::I32, 0);
+    builder.ins().store(MemFlagsData::new(), init_flags, output, 4);
+    let init_payload = builder.ins().iconst(types::I64, 0);
+    builder.ins().store(MemFlagsData::new(), init_payload, output, 8);
     let call = builder.ins().call(helpers.array_clone, &[runtime_context, source, output]);
     let status = builder.inst_results(call)[0];
     record_runtime_status(builder, runtime_context, status, helpers);
@@ -133,7 +136,8 @@ fn lower_array_length(
     }
     let length_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
     let length_pointer = builder.ins().stack_addr(pointer_type, length_slot, 0);
-    builder.ins().store(MemFlagsData::new(), builder.ins().iconst(pointer_type, 0), length_pointer, 0);
+    let zero_length = builder.ins().iconst(pointer_type, 0);
+    builder.ins().store(MemFlagsData::new(), zero_length, length_pointer, 0);
     let call = builder.ins().call(helpers.array_len, &[runtime_context, array.value, length_pointer]);
     let status = builder.inst_results(call)[0];
     record_runtime_status(builder, runtime_context, status, helpers);
@@ -160,17 +164,22 @@ fn lower_array_index(
     }
     let index_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
     let index_pointer = builder.ins().stack_addr(pointer_type, index_slot, 0);
-    builder.ins().store(MemFlagsData::new(), builder.ins().iconst(types::I32, 1), index_pointer, 0);
-    builder.ins().store(MemFlagsData::new(), builder.ins().iconst(types::I32, 0), index_pointer, 4);
+    let index_tag = builder.ins().iconst(types::I32, 1);
+    builder.ins().store(MemFlagsData::new(), index_tag, index_pointer, 0);
+    let index_flags = builder.ins().iconst(types::I32, 0);
+    builder.ins().store(MemFlagsData::new(), index_flags, index_pointer, 4);
     let index_bits = builder.ins().bitcast(types::I64, MemFlagsData::new(), index.value);
     builder.ins().store(MemFlagsData::new(), index_bits, index_pointer, 8);
 
     let output_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
     let output = builder.ins().stack_addr(pointer_type, output_slot, 0);
     let tag = if result_type == ValueType::Number { 1 } else { 2 };
-    builder.ins().store(MemFlagsData::new(), builder.ins().iconst(types::I32, tag), output, 0);
-    builder.ins().store(MemFlagsData::new(), builder.ins().iconst(types::I32, 0), output, 4);
-    builder.ins().store(MemFlagsData::new(), builder.ins().iconst(types::I64, 0), output, 8);
+    let output_tag = builder.ins().iconst(types::I32, tag);
+    builder.ins().store(MemFlagsData::new(), output_tag, output, 0);
+    let init_flags = builder.ins().iconst(types::I32, 0);
+    builder.ins().store(MemFlagsData::new(), init_flags, output, 4);
+    let init_payload = builder.ins().iconst(types::I64, 0);
+    builder.ins().store(MemFlagsData::new(), init_payload, output, 8);
     let call = builder.ins().call(helpers.array_get, &[runtime_context, array.value, index_pointer, output]);
     let status = builder.inst_results(call)[0];
     record_runtime_status(builder, runtime_context, status, helpers);
@@ -537,8 +546,8 @@ fn lower_expression_with_calls(
             }
         }
         ExprKind::Binary { op, left, right } => {
-            let left = lower_expression_with_calls(builder, runtime_context, left, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures)?;
-            let right = lower_expression_with_calls(builder, runtime_context, right, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures)?;
+            let left = lower_expression_with_calls(builder, runtime_context, left, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures, runtime_helpers, pointer_type)?;
+            let right = lower_expression_with_calls(builder, runtime_context, right, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures, runtime_helpers, pointer_type)?;
             if left.ty != right.ty { return Err("Tipos incompatibles en operación Cranelift".into()); }
             match op {
                 BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => {
@@ -570,7 +579,7 @@ fn lower_expression_with_calls(
             }
         }
         ExprKind::Ternary { condition, when_true, when_false } => {
-            let condition = lower_expression_with_calls(builder, runtime_context, condition, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures)?;
+            let condition = lower_expression_with_calls(builder, runtime_context, condition, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures, runtime_helpers, pointer_type)?;
             if condition.ty != ValueType::Bool { return Err("La condición ternaria debe ser bool".into()); }
 
             let mut known_types: HashMap<_, _> = values.iter()
@@ -603,13 +612,13 @@ fn lower_expression_with_calls(
 
             builder.switch_to_block(then_block);
             builder.seal_block(then_block);
-            let yes = lower_expression_with_calls(builder, runtime_context, when_true, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures)?;
+            let yes = lower_expression_with_calls(builder, runtime_context, when_true, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures, runtime_helpers, pointer_type)?;
             if yes.ty != yes_type { return Err("Tipo inesperado en la rama verdadera".into()); }
             builder.ins().jump(merge_block, &[BlockArg::Value(yes.value)]);
 
             builder.switch_to_block(else_block);
             builder.seal_block(else_block);
-            let no = lower_expression_with_calls(builder, runtime_context, when_false, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures)?;
+            let no = lower_expression_with_calls(builder, runtime_context, when_false, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures, runtime_helpers, pointer_type)?;
             if no.ty != no_type { return Err("Tipo inesperado en la rama falsa".into()); }
             builder.ins().jump(merge_block, &[BlockArg::Value(no.value)]);
 

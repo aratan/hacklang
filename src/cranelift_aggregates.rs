@@ -176,6 +176,120 @@ pub fn emit_array_length_object(expression: &Expression, output: &Path) -> Resul
         .map_err(|error| format!("No se pudo escribir el objeto Cranelift: {error}"))
 }
 
+
+/// Emit `hl_entry(context, out_length) -> status` for HIR
+/// `Length(String(literal))`. The runtime counts Unicode scalar values,
+/// not UTF-8 bytes, matching the interpreter's string semantics.
+pub fn emit_string_length_object(expression: &Expression, output: &Path) -> Result<(), String> {
+    let ExprKind::Length(target) = &expression.kind else {
+        return Err("La expresión raíz debe ser Length(String(...))".into());
+    };
+    let ExprKind::String(value) = &target.kind else {
+        return Err("Length debe recibir un String literal en esta fase".into());
+    };
+    let bytes = value.as_bytes();
+
+    let mut flag_builder = settings::builder();
+    flag_builder.set("is_pic", "true").map_err(|error| error.to_string())?;
+    let flags = settings::Flags::new(flag_builder);
+    let isa_builder = cranelift_native::builder().map_err(|error| error.to_string())?;
+    let isa = isa_builder.finish(flags).map_err(|error| error.to_string())?;
+    let object_builder = ObjectBuilder::new(
+        isa, b"hacklang-cranelift-hir-string", default_libcall_names(),
+    ).map_err(|error| error.to_string())?;
+    let mut module = ObjectModule::new(object_builder);
+    let pointer = module.target_config().pointer_type();
+
+    let mut string_new_signature = module.make_signature();
+    string_new_signature.params.extend([
+        AbiParam::new(pointer), AbiParam::new(pointer),
+        AbiParam::new(pointer), AbiParam::new(pointer),
+    ]);
+    string_new_signature.returns.push(AbiParam::new(types::I32));
+    let string_new = module.declare_function(
+        "hl_cranelift_string_new", Linkage::Import, &string_new_signature,
+    ).map_err(|error| error.to_string())?;
+
+    let mut string_len_signature = module.make_signature();
+    string_len_signature.params.extend([
+        AbiParam::new(pointer), AbiParam::new(pointer), AbiParam::new(pointer),
+    ]);
+    string_len_signature.returns.push(AbiParam::new(types::I32));
+    let string_len = module.declare_function(
+        "hl_cranelift_string_len", Linkage::Import, &string_len_signature,
+    ).map_err(|error| error.to_string())?;
+
+    let mut entry_signature = module.make_signature();
+    entry_signature.params.extend([AbiParam::new(pointer), AbiParam::new(pointer)]);
+    entry_signature.returns.push(AbiParam::new(types::I32));
+    let entry = module.declare_function("hl_entry", Linkage::Export, &entry_signature)
+        .map_err(|error| error.to_string())?;
+
+    let frontend_config = module.target_config();
+    let mut context = module.make_context();
+    context.func.signature = entry_signature;
+    let mut builder_context = FunctionBuilderContext::new();
+    {
+        let mut builder = FunctionBuilder::new(&mut context.func, &mut builder_context);
+        let block = builder.create_block();
+        builder.append_block_params_for_function_params(block);
+        builder.switch_to_block(block);
+        builder.seal_block(block);
+        let params = builder.block_params(block).to_vec();
+        let runtime_context = params[0];
+        let output_length = params[1];
+
+        let value_slot = builder.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot, 16, 3,
+        ));
+        let value_pointer = builder.ins().stack_addr(pointer, value_slot, 0);
+        let length_slot = builder.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot, 8, 3,
+        ));
+        let length_pointer = builder.ins().stack_addr(pointer, length_slot, 0);
+
+        let bytes_pointer = if bytes.is_empty() {
+            builder.ins().iconst(pointer, 0)
+        } else {
+            let slot_size = u32::try_from(bytes.len()).map_err(|_| "String literal demasiado grande")?;
+            let bytes_slot = builder.create_sized_stack_slot(StackSlotData::new(
+                StackSlotKind::ExplicitSlot, slot_size, 3,
+            ));
+            let base = builder.ins().stack_addr(pointer, bytes_slot, 0);
+            for (index, byte) in bytes.iter().enumerate() {
+                let offset = i32::try_from(index).map_err(|_| "String literal demasiado grande")?;
+                let value = builder.ins().iconst(types::I8, i64::from(*byte));
+                builder.ins().store(MemFlagsData::new(), value, base, offset);
+            }
+            base
+        };
+
+        let byte_count = builder.ins().iconst(pointer, bytes.len() as i64);
+        let new_ref = module.declare_func_in_func(string_new, builder.func);
+        let call = builder.ins().call(
+            new_ref, &[runtime_context, bytes_pointer, byte_count, value_pointer],
+        );
+        let status = builder.inst_results(call)[0];
+        return_on_error(&mut builder, status);
+
+        let len_ref = module.declare_func_in_func(string_len, builder.func);
+        let call = builder.ins().call(len_ref, &[runtime_context, value_pointer, length_pointer]);
+        let status = builder.inst_results(call)[0];
+        return_on_error(&mut builder, status);
+
+        let length = builder.ins().load(pointer, MemFlagsData::new(), length_pointer, 0);
+        builder.ins().store(MemFlagsData::new(), length, output_length, 0);
+        let ok = builder.ins().iconst(types::I32, 0);
+        builder.ins().return_(&[ok]);
+        builder.finalize(frontend_config);
+    }
+    module.define_function(entry, &mut context).map_err(|error| error.to_string())?;
+    module.clear_context(&mut context);
+    let object = module.finish().object.write().map_err(|error| error.to_string())?;
+    std::fs::write(output, object)
+        .map_err(|error| format!("No se pudo escribir el objeto Cranelift: {error}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::emit_array_length_object;
@@ -203,6 +317,43 @@ mod tests {
         #[cfg(target_os = "linux")]
         assert!(bytes.starts_with(b"\x7fELF"));
         std::fs::remove_file(path).expect("remove aggregate object");
+    }
+
+    #[test]
+    fn emits_string_length_hir_object_with_runtime_helpers() {
+        let expression = Expression {
+            id: ExprId(2),
+            kind: ExprKind::Length(Box::new(Expression {
+                id: ExprId(1), kind: ExprKind::String("aé🙂".into()),
+            })),
+        };
+        let path = std::env::temp_dir().join(format!(
+            "hacklang-cranelift-string-length-{}.o", std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        super::emit_string_length_object(&expression, &path).expect("emit string HIR object");
+        let bytes = std::fs::read(&path).expect("read string object");
+        assert!(!bytes.is_empty());
+        #[cfg(target_os = "linux")]
+        assert!(bytes.starts_with(b"\\x7fELF"));
+        std::fs::remove_file(path).expect("remove string object");
+    }
+
+    #[test]
+    fn rejects_non_string_length_target_without_emitting_object() {
+        let expression = Expression {
+            id: ExprId(2),
+            kind: ExprKind::Length(Box::new(Expression {
+                id: ExprId(1), kind: ExprKind::Number(7.0),
+            })),
+        };
+        let path = std::env::temp_dir().join(format!(
+            "hacklang-cranelift-string-invalid-{}.o", std::process::id()
+        ));
+        assert!(super::emit_string_length_object(&expression, &path)
+            .expect_err("number length is not supported")
+            .contains("String literal"));
+        assert!(!path.exists());
     }
 
     #[test]

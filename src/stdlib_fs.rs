@@ -121,7 +121,7 @@ mod tests {
         assert!(matches!(read_file_with_permission(&path, false), Err(FsError::Disabled("fs_read()"))));
         assert!(matches!(write_file_exclusive_with_permission(&path, "x", false), Err(FsError::Disabled("fs_write()"))));
         assert!(matches!(check_path("", "fs_read()"), Err(FsError::InvalidPath(_))));
-        assert!(matches!(check_path("bad\\0path", "fs_read()"), Err(FsError::InvalidPath(_))));
+        assert!(matches!(check_path("bad\0path", "fs_read()"), Err(FsError::InvalidPath(_))));
         let oversized = "x".repeat(MAX_FS_FILE_BYTES + 1);
         assert!(matches!(write_file_exclusive_with_permission(&path, &oversized, true), Err(FsError::TooLarge("fs_write()"))));
         let _ = std::fs::remove_dir_all(std::path::Path::new(&path).parent().unwrap());

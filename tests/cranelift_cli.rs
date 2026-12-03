@@ -32,6 +32,7 @@ fn runs_generated_native_code_and_prints_without_the_c_backend() {
 fn native_builtin_reads_stdin_using_the_shared_utf8_contract() {
     let (directory, source) = fixture("print io_read_line();");
     let mut child = hl()
+        .arg("cranelift-run")
         .arg(&source)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -63,7 +64,7 @@ fn native_filesystem_builtins_reuse_permission_and_utf8_contract() {
 #[test]
 fn native_filesystem_builtin_is_denied_without_explicit_permission() {
     let (directory, source) = fixture("let data = fs_read(\"/tmp/not-authorized.txt\");");
-    let output = hl().arg(&source).env_remove("HACKLANG_ALLOW_FS")
+    let output = hl().arg("cranelift-run").arg(&source).env_remove("HACKLANG_ALLOW_FS")
         .output().expect("run denied filesystem builtin");
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("filesystem deshabilitado"));

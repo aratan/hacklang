@@ -638,6 +638,53 @@ mod tests {
         std::fs::remove_file(&map_object).expect("remove map function object");
         std::fs::remove_file(&map_shared).expect("remove linked map function object");
 
+        // Bool-valued maps feed native control-flow conditions.
+        let bool_map_source = "let check = |n| (let values = @(\\\"enabled\\\": true); if (values[\\\"enabled\\\"]) (return n + 1;); return n;);";
+        let bool_map_object = std::env::temp_dir().join(format!("{stem}-map-bool.o"));
+        let bool_map_shared = std::env::temp_dir().join(format!("{stem}-map-bool.so"));
+        let bool_map_program = emit(bool_map_source, &bool_map_object);
+        let bool_map_id = bool_map_program.functions[0].id.0;
+        link_object(&bool_map_object, &bool_map_shared, &runtime_dir);
+        let bool_map_path = CString::new(bool_map_shared.to_string_lossy().as_bytes()).unwrap();
+        let bool_map_handle = unsafe { dlopen(bool_map_path.as_ptr(), 2) };
+        assert!(!bool_map_handle.is_null(), "dlopen failed for bool-valued map object");
+        let bool_map_symbol = CString::new(format!("hl_fn_{bool_map_id}")).unwrap();
+        let bool_map_address = unsafe { dlsym(bool_map_handle, bool_map_symbol.as_ptr()) };
+        assert!(!bool_map_address.is_null(), "bool-valued map function symbol missing");
+        let bool_map_function: extern "C" fn(*mut HlCraneliftContext, f64) -> f64 =
+            unsafe { std::mem::transmute(bool_map_address) };
+        let mut bool_map_context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(1000, 16384, &mut bool_map_context), 0);
+        assert_eq!(bool_map_function(bool_map_context, 4.0), 5.0);
+        assert_eq!(hl_cranelift_context_destroy(bool_map_context), 0);
+        assert_eq!(unsafe { dlclose(bool_map_handle) }, 0);
+        std::fs::remove_file(&bool_map_object).expect("remove bool-valued map object");
+        std::fs::remove_file(&bool_map_shared).expect("remove linked bool-valued map object");
+
+        // String-valued maps return context-owned strings through map_get.
+        let string_map_source = "let check = |n| (let values = @(\\\"text\\\": \\\"aé\\\"); return len(values[\\\"text\\\"]) + n;);";
+        let string_map_object = std::env::temp_dir().join(format!("{stem}-map-string.o"));
+        let string_map_shared = std::env::temp_dir().join(format!("{stem}-map-string.so"));
+        let string_map_program = emit(string_map_source, &string_map_object);
+        let string_map_id = string_map_program.functions[0].id.0;
+        link_object(&string_map_object, &string_map_shared, &runtime_dir);
+        let string_map_path = CString::new(string_map_shared.to_string_lossy().as_bytes()).unwrap();
+        let string_map_handle = unsafe { dlopen(string_map_path.as_ptr(), 2) };
+        assert!(!string_map_handle.is_null(), "dlopen failed for string-valued map object");
+        let string_map_symbol = CString::new(format!("hl_fn_{string_map_id}")).unwrap();
+        let string_map_address = unsafe { dlsym(string_map_handle, string_map_symbol.as_ptr()) };
+        assert!(!string_map_address.is_null(), "string-valued map function symbol missing");
+        let string_map_function: extern "C" fn(*mut HlCraneliftContext, f64) -> f64 =
+            unsafe { std::mem::transmute(string_map_address) };
+        let mut string_map_context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(1000, 16384, &mut string_map_context), 0);
+        assert_eq!(string_map_function(string_map_context, 1.0), 3.0,
+            "map_get must preserve UTF-8 string values and Unicode-scalar length");
+        assert_eq!(hl_cranelift_context_destroy(string_map_context), 0);
+        assert_eq!(unsafe { dlclose(string_map_handle) }, 0);
+        std::fs::remove_file(&string_map_object).expect("remove string-valued map object");
+        std::fs::remove_file(&string_map_shared).expect("remove linked string-valued map object");
+
         // A missing map key records its status through the same sticky context.
         let missing_map_source = "let inspect = |n| (let values = @(\"present\": 10); return values[\"missing\"];);";
         let missing_map_object = std::env::temp_dir().join(format!("{stem}-map-missing.o"));

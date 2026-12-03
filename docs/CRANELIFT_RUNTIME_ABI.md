@@ -126,7 +126,7 @@ The standalone runtime exports `hl_cranelift_print(context, value)`, `hl_craneli
 | `StmtKind::Let`, `Assign`, `IndexAssign` | Implemented | Module/function bindings; aggregate writes use existing runtime clone/set helpers |
 | `StmtKind::Block`, `If`, `While`, `Break`, `Continue`, `Return` | Implemented | CFG lowering and function early-return/loop-control tests |
 | `StmtKind::Print` | Implemented | Number, Bool, UTF-8 String, Array and Map; exact captured output tested |
-| `ExprKind::Number`, `Bool`, `Read`, `Binary`, `Ternary` | Implemented | Finite numbers only; all current `BinaryOp` variants |
+| `ExprKind::Number`, `Bool`, `Read`, `Binary`, `Ternary` | Implemented with type restrictions | Finite numbers only; arithmetic/comparison operators require Number operands; ternary condition is Bool and branches must match |
 | `ExprKind::String`, `Length`, `Index` | Implemented | UTF-8 scalar indexing; strings, arrays and maps use standalone runtime |
 | `ExprKind::Array` | Implemented with restriction | Homogeneous Number or Bool literals; no string/mixed/nested aggregate literals yet |
 | `ExprKind::Map` | Implemented with restriction | Literal Number/Bool/String keys; homogeneous Number/Bool/String values |

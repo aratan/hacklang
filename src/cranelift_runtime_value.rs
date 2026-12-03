@@ -202,6 +202,7 @@ pub struct HlCraneliftContext {
     strings: Vec<Vec<u8>>,
     arrays: Vec<Vec<HlCraneliftValue>>,
     maps: Vec<Vec<(HlCraneliftValue, HlCraneliftValue)>>,
+    output: Vec<u8>,
     error_code: i32,
     error_len: usize,
     error_message: [u8; 128],
@@ -247,6 +248,7 @@ pub extern "C" fn hl_cranelift_context_create(
             strings: Vec::new(),
             arrays: Vec::new(),
             maps: Vec::new(),
+            output: Vec::new(),
             error_code: HL_RUNTIME_OK,
             error_len: 0,
             error_message: [0; 128],
@@ -337,6 +339,80 @@ pub extern "C" fn hl_cranelift_context_last_error(
         *out_length = context.error_len;
         *out_error_code = context.error_code;
     }
+    HL_RUNTIME_OK
+}
+
+/// Maximum accumulated output per execution context (1 MiB).
+pub const HL_RUNTIME_MAX_OUTPUT_BYTES: usize = 1024 * 1024;
+
+/// Append one value using the same scalar/string formatting as Evaluator::eval_print.
+/// Aggregate formatting is deliberately added only after its recursive representation
+/// has been specified and parity-tested.
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_print(
+    context: *mut HlCraneliftContext,
+    value: *const HlCraneliftValue,
+) -> i32 {
+    if context.is_null() || value.is_null() { return HL_RUNTIME_NULL_POINTER; }
+    let context = unsafe { &mut *context };
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
+    let value = unsafe { *value };
+    let mut rendered = match value.tag {
+        HL_VALUE_NUMBER if value.flags == 0 =>
+            format!("{}", f64::from_bits(value.payload)).into_bytes(),
+        HL_VALUE_BOOL if value.flags == 0 && value.payload <= 1 =>
+            if value.payload == 1 { b"true".to_vec() } else { b"false".to_vec() },
+        HL_VALUE_STRING => match string_bytes(context, &value) {
+            Ok(bytes) => bytes.to_vec(),
+            Err(status) => return status,
+        },
+        HL_VALUE_BOOL => return HL_RUNTIME_MALFORMED_VALUE,
+        HL_VALUE_NUMBER => return HL_RUNTIME_MALFORMED_VALUE,
+        _ => return HL_RUNTIME_UNSUPPORTED_TAG,
+    };
+    let required = rendered.len().checked_add(1).ok_or(HL_RUNTIME_INVALID_LIMIT);
+    let required = match required { Ok(size) => size, Err(status) => return status };
+    if required > HL_RUNTIME_MAX_OUTPUT_BYTES.saturating_sub(context.output.len()) {
+        context.set_error(HL_RUNTIME_RESOURCE_LIMIT, b"runtime output budget exceeded");
+        return HL_RUNTIME_RESOURCE_LIMIT;
+    }
+    if context.output.try_reserve(required).is_err() { return HL_RUNTIME_OUT_OF_MEMORY; }
+    context.output.append(&mut rendered);
+    context.output.push(b'\\n');
+    HL_RUNTIME_OK
+}
+
+/// Copy accumulated output into caller-owned storage. The buffer is unchanged
+/// when capacity is insufficient; output is not consumed by this operation.
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_context_output_copy(
+    context: *const HlCraneliftContext,
+    out_bytes: *mut u8,
+    capacity: usize,
+    out_length: *mut usize,
+) -> i32 {
+    if context.is_null() || out_length.is_null() { return HL_RUNTIME_NULL_POINTER; }
+    let context = unsafe { &*context };
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
+    if out_bytes.is_null() || capacity < context.output.len() {
+        return HL_RUNTIME_BUFFER_TOO_SMALL;
+    }
+    if !context.output.is_empty() {
+        unsafe { core::ptr::copy_nonoverlapping(context.output.as_ptr(), out_bytes, context.output.len()); }
+    }
+    unsafe { *out_length = context.output.len(); }
+    HL_RUNTIME_OK
+}
+
+/// Clear accumulated output after the host has consumed it.
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_context_output_clear(
+    context: *mut HlCraneliftContext,
+) -> i32 {
+    if context.is_null() { return HL_RUNTIME_NULL_POINTER; }
+    let context = unsafe { &mut *context };
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
+    context.output.clear();
     HL_RUNTIME_OK
 }
 
@@ -1450,6 +1526,28 @@ mod tests {
         let context_ref = unsafe { &*context };
         assert_eq!(context_ref.maps[0].len(), 0);
         assert_eq!(context_ref.heap_bytes, budget);
+        assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
+    }
+
+    #[test]
+    fn print_runtime_buffers_scalars_and_utf8_strings() {
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(100, 8192, &mut context), HL_RUNTIME_OK);
+        let number = HlCraneliftValue::number(12.5);
+        let boolean = HlCraneliftValue::boolean(false);
+        let text = "aé🙂".as_bytes();
+        let mut string = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_string_new(context, text.as_ptr(), text.len(), &mut string), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_print(context, &number), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_print(context, &boolean), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_print(context, &string), HL_RUNTIME_OK);
+        let mut output = [0u8; 64];
+        let mut length = 0usize;
+        assert_eq!(hl_cranelift_context_output_copy(context, output.as_mut_ptr(), output.len(), &mut length), HL_RUNTIME_OK);
+        assert_eq!(&output[..length], "12.5\\nfalse\\naé🙂\\n".as_bytes());
+        assert_eq!(hl_cranelift_context_output_clear(context), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_context_output_copy(context, output.as_mut_ptr(), output.len(), &mut length), HL_RUNTIME_OK);
+        assert_eq!(length, 0);
         assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
     }
 

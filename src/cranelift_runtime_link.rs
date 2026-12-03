@@ -848,7 +848,7 @@ mod tests {
         // another function without losing their inferred type or copy semantics.
         let array_forward_source = "let make = |n| [10, 20]; let forward = |items| items; let consume = |items| (return len(items) + items[1];); let caller = |n| (return consume(forward(make(n))) + n;);";
         let (array_forward_actual, array_forward_error) = run_generated_function(
-            array_forward_source, 1, 1.0, &runtime_dir, &stem, "array-parameter-forward"
+            array_forward_source, 3, 1.0, &runtime_dir, &stem, "array-parameter-forward"
         );
         assert_eq!(array_forward_error, 0);
         assert_eq!(array_forward_actual, 23.0,
@@ -856,7 +856,7 @@ mod tests {
 
         let map_forward_source = r#"let make = |n| @("x": 10); let forward = |items| items; let consume = |items| (return len(items) + items["x"];); let caller = |n| (return consume(forward(make(n))) + n;);"#;
         let (map_forward_actual, map_forward_error) = run_generated_function(
-            map_forward_source, 1, 1.0, &runtime_dir, &stem, "map-parameter-forward"
+            map_forward_source, 3, 1.0, &runtime_dir, &stem, "map-parameter-forward"
         );
         assert_eq!(map_forward_error, 0);
         assert_eq!(map_forward_actual, 12.0,
@@ -864,7 +864,7 @@ mod tests {
 
         let string_forward_source = r#"let make = |n| "aé🙂"; let forward = |text| text; let consume = |text| (return len(text) + len(text[1]);); let caller = |n| (return consume(forward(make(n))) + n;);"#;
         let (string_forward_actual, string_forward_error) = run_generated_function(
-            string_forward_source, 1, 1.0, &runtime_dir, &stem, "string-parameter-forward"
+            string_forward_source, 3, 1.0, &runtime_dir, &stem, "string-parameter-forward"
         );
         assert_eq!(string_forward_error, 0);
         assert_eq!(string_forward_actual, 5.0,

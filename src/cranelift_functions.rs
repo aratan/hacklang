@@ -26,6 +26,7 @@ struct RuntimeFunctionRefs {
     array_clone: cranelift_codegen::ir::FuncRef,
     array_len: cranelift_codegen::ir::FuncRef,
     array_get: cranelift_codegen::ir::FuncRef,
+    array_set: cranelift_codegen::ir::FuncRef,
     string_new: cranelift_codegen::ir::FuncRef,
     string_len: cranelift_codegen::ir::FuncRef,
     string_index: cranelift_codegen::ir::FuncRef,
@@ -33,6 +34,7 @@ struct RuntimeFunctionRefs {
     map_clone: cranelift_codegen::ir::FuncRef,
     map_len: cranelift_codegen::ir::FuncRef,
     map_get: cranelift_codegen::ir::FuncRef,
+    map_set: cranelift_codegen::ir::FuncRef,
     record_error: cranelift_codegen::ir::FuncRef,
 }
 
@@ -1118,6 +1120,11 @@ pub fn emit_function_object(
         array_get_signature.returns.push(AbiParam::new(types::I32));
         let array_get_id = module.declare_function("hl_cranelift_array_get", Linkage::Import, &array_get_signature)
             .map_err(|error| error.to_string())?;
+        let mut array_set_signature = module.make_signature();
+        array_set_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type)]);
+        array_set_signature.returns.push(AbiParam::new(types::I32));
+        let array_set_id = module.declare_function("hl_cranelift_array_set", Linkage::Import, &array_set_signature)
+            .map_err(|error| error.to_string())?;
         let mut string_new_signature = module.make_signature();
         string_new_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type)]);
         string_new_signature.returns.push(AbiParam::new(types::I32));
@@ -1155,6 +1162,11 @@ pub fn emit_function_object(
         let map_get_id = module.declare_function("hl_cranelift_map_get", Linkage::Import, &map_get_signature)
             .map_err(|error| error.to_string())?;
 
+        let mut map_set_signature = module.make_signature();
+        map_set_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type)]);
+        map_set_signature.returns.push(AbiParam::new(types::I32));
+        let map_set_id = module.declare_function("hl_cranelift_map_set", Linkage::Import, &map_set_signature)
+            .map_err(|error| error.to_string())?;
         let mut record_error_signature = module.make_signature();
         record_error_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(types::I32)]);
         record_error_signature.returns.push(AbiParam::new(types::I32));
@@ -1162,7 +1174,7 @@ pub fn emit_function_object(
             .map_err(|error| error.to_string())?;
     
     
-        Some((array_new_id, array_clone_id, array_len_id, array_get_id, string_new_id, string_len_id, string_index_id, map_new_id, map_clone_id, map_len_id, map_get_id, record_error_id))
+        Some((array_new_id, array_clone_id, array_len_id, array_get_id, array_set_id, string_new_id, string_len_id, string_index_id, map_new_id, map_clone_id, map_len_id, map_get_id, map_set_id, record_error_id))
     } else {
         None
     };
@@ -1199,11 +1211,12 @@ pub fn emit_function_object(
             let local_function_refs: HashMap<_, _> = function_refs.iter()
                 .map(|(id, function_ref)| (*id, module.declare_func_in_func(*function_ref, builder.func)))
                 .collect();
-            let runtime_helpers = runtime_helper_ids.map(|(array_new_id, array_clone_id, array_len_id, array_get_id, string_new_id, string_len_id, string_index_id, map_new_id, map_clone_id, map_len_id, map_get_id, record_error_id)| RuntimeFunctionRefs {
+            let runtime_helpers = runtime_helper_ids.map(|(array_new_id, array_clone_id, array_len_id, array_get_id, array_set_id, string_new_id, string_len_id, string_index_id, map_new_id, map_clone_id, map_len_id, map_get_id, map_set_id, record_error_id)| RuntimeFunctionRefs {
                 array_new: module.declare_func_in_func(array_new_id, builder.func),
                 array_clone: module.declare_func_in_func(array_clone_id, builder.func),
                 array_len: module.declare_func_in_func(array_len_id, builder.func),
                 array_get: module.declare_func_in_func(array_get_id, builder.func),
+                array_set: module.declare_func_in_func(array_set_id, builder.func),
                 string_new: module.declare_func_in_func(string_new_id, builder.func),
                 string_len: module.declare_func_in_func(string_len_id, builder.func),
                 string_index: module.declare_func_in_func(string_index_id, builder.func),
@@ -1211,6 +1224,7 @@ pub fn emit_function_object(
                 map_clone: module.declare_func_in_func(map_clone_id, builder.func),
                 map_len: module.declare_func_in_func(map_len_id, builder.func),
                 map_get: module.declare_func_in_func(map_get_id, builder.func),
+                map_set: module.declare_func_in_func(map_set_id, builder.func),
                 record_error: module.declare_func_in_func(record_error_id, builder.func),
             });
             let activation = &memory.function_activations[&function.id];

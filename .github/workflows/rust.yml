@@ -313,7 +313,27 @@ jobs:
           host="$(rustc -vV | sed -n 's/^host: //p')"
           rust_lld="$(rustc --print sysroot)/lib/rustlib/$host/bin/rust-lld"
           test -x "$rust_lld"
-          sudo apt-get purge -y gcc g++ clang clang-14 clang-15 clang-16 clang-17 clang-18 gcc-12 gcc-13 g++-12 g++-13 || true
+          packages="$(dpkg-query -W -f='${binary:Package}\n' 2>/dev/null | grep -E '^(gcc|g\\+\\+|clang)(-[0-9]+)?
+          for compiler in cc gcc g++ c++ clang; do
+            if command -v "$compiler" >/dev/null 2>&1 && test -x "$(command -v "$compiler")"; then
+              echo "C compiler still available: $compiler ($(command -v "$compiler"))" >&2
+              exit 1
+            fi
+          done
+          command -v ld
+          echo "RUSTFLAGS=-C linker-flavor=ld.lld -C linker=$rust_lld" >> "$GITHUB_ENV"
+          echo "HACKLANG_DIRECT_LINKER=1" >> "$GITHUB_ENV"
+          echo "PATH=$PATH" >> "$GITHUB_ENV"
+      - name: Build and test standalone runtime without C compiler
+        run: |
+          cargo test --manifest-path runtime/cranelift/Cargo.toml --target-dir target/cranelift-runtime
+          cargo build --manifest-path runtime/cranelift/Cargo.toml --release --target-dir target/cranelift-runtime
+      - name: Execute native Cranelift CLI builtins without C compiler
+        run: cargo test --test cranelift_cli
+ || true)"
+          if [[ -n "$packages" ]]; then
+            sudo apt-get purge -y $packages
+          fi
           export PATH="$HOME/.cargo/bin:/usr/bin:/bin"
           for compiler in cc gcc g++ c++ clang; do
             if command -v "$compiler" >/dev/null 2>&1 && test -x "$(command -v "$compiler")"; then

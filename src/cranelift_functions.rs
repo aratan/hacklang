@@ -1118,9 +1118,11 @@ fn infer_return_types(
         }
         if !changed { break; }
     }
-    for function in &program.functions {
-        if !returns.contains_key(&function.id) {
-            return Err(format!("No se pudo inferir el tipo de retorno de FunctionId {}", function.id.0));
+    if !allow_incomplete {
+        for function in &program.functions {
+            if !returns.contains_key(&function.id) {
+                return Err(format!("No se pudo inferir el tipo de retorno de FunctionId {}", function.id.0));
+            }
         }
     }
     Ok(returns)

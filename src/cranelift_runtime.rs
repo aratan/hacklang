@@ -80,6 +80,13 @@ pub const HELPERS: &[RuntimeHelper] = &[
         phase: HelperPhase::ImplementedInRuntime,
     },
     RuntimeHelper {
+        symbol: "hl_cranelift_context_record_error",
+        signature: "i32(HlCraneliftContext *context, i32 error_code)",
+        effects: CONTEXT_MUTATING,
+        failure: FailureMode::StatusWithoutOutputMutation,
+        phase: HelperPhase::ImplementedInRuntime,
+    },
+    RuntimeHelper {
         symbol: "hl_cranelift_context_consume_step",
         signature: "i32(HlCraneliftContext *context)",
         effects: PURE,

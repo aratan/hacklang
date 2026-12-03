@@ -487,9 +487,13 @@ mod cli_tests {
     }
 
     #[test]
-    fn explicit_run_and_check_are_parsed() {
+    fn explicit_run_check_and_cranelift_are_parsed() {
         assert_eq!(parse_args(&args(&["run", "program.hl"])).unwrap().command, Some(Command::Run));
         assert_eq!(parse_args(&args(&["check", "program.hl"])).unwrap().command, Some(Command::Check));
+        assert_eq!(parse_args(&args(&["cranelift-run", "program.hl"])).unwrap().command, Some(Command::CraneliftRun));
+        let native = parse_args(&args(&["cranelift-run", "--max-eval-steps", "100", "program.hl"])).unwrap();
+        assert_eq!(native.max_eval_steps, Some(100));
+        assert!(parse_args(&args(&["cranelift-run", "--max-eval-depth", "10", "program.hl"])).is_err());
     }
 
     #[test]

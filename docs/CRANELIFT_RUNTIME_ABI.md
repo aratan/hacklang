@@ -119,6 +119,17 @@ The standalone runtime exports `hl_cranelift_print(context, value)`, `hl_craneli
 
 
 
+## Experimental native CLI path
+
+`hl cranelift-run <program.hl>` is an opt-in Linux x86_64 execution path:
+
+1. Parse and type-check the source, lower it to HIR, and emit the existing Cranelift object.
+2. Link that object into a temporary shared object using `ld` (binutils), not a C compiler.
+3. Load it with `dlopen(RTLD_NOW)`; runtime ABI symbols are exported from the Rust `hl` host executable by the platform-specific `build.rs` linker argument.
+4. Create the runtime context, invoke `hl_entry`, report sticky diagnostics or copy the output buffer, then destroy the context and remove temporary files.
+
+The command currently targets Linux x86_64. It executes native machine code, including `print`, `io_read_line`, `fs_read` and `fs_write`, without invoking the C backend. It is a native-code runner hosted inside the `hl` executable, **not yet a separately distributable executable generated per program**. The C-free CI gate builds the Rust host/runtime with bundled `rust-lld` after removing GCC/Clang, while retaining libc/libgcc development link inputs.
+
 ## HIR coverage matrix (experimental; bounded subset)
 
 | HIR construct | Cranelift status | Constraints / evidence |
@@ -144,4 +155,4 @@ The matrix is backed by the focused unit tests in `cranelift_control.rs`, `crane
 - `io_read_line()` is a zero-argument builtin returning a context-owned UTF-8 string handle. The interpreter and standalone runtime share `src/stdlib_io.rs`: LF and CRLF are stripped, a final line without LF is accepted, an empty line is distinct from EOF, and content is limited to 65,536 bytes. EOF has status `HL_RUNTIME_END_OF_INPUT`; read errors, invalid UTF-8 and over-limit input remain distinct failures. Tests use an injected `BufRead` reader, so CI does not block on stdin.
 - `fs_read(path)` and `fs_write(path, content)` reuse `src/stdlib_fs.rs` in the interpreter and standalone runtime. Filesystem access is denied unless `HACKLANG_ALLOW_FS=1`; paths are limited to 4,096 bytes and reject empty/NUL values; file contents are limited to 1 MiB and must be UTF-8. Writes use exclusive creation and never overwrite an existing path.
 - `HACKLANG_ALLOW_FS=1` is a process permission gate, **not a filesystem sandbox**. The runtime inherits the process's OS permissions; symlink traversal and path races are not confined by this flag.
-- HIR lowering imports the corresponding runtime helpers and records nonzero helper statuses in the sticky context diagnostic. This does not connect Cranelift to `hl run` or `hl build`.
+- HIR lowering imports the corresponding runtime helpers and records nonzero helper statuses in the sticky context diagnostic. This is exposed only through the opt-in `hl cranelift-run` command; it does not change `hl run` (interpreter) or `hl build` (C backend).

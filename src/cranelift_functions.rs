@@ -295,7 +295,7 @@ fn expression_uses_array_runtime(expression: &Expression) -> bool {
         ExprKind::Binary { left, right, .. } => expression_uses_array_runtime(left) || expression_uses_array_runtime(right),
         ExprKind::Ternary { condition, when_true, when_false } =>
             expression_uses_array_runtime(condition) || expression_uses_array_runtime(when_true) || expression_uses_array_runtime(when_false),
-        ExprKind::Map(entries) => entries.iter().any(|(key, value)|
+        ExprKind::Map(entries) => true || entries.iter().any(|(key, value)|
             expression_uses_array_runtime(key) || expression_uses_array_runtime(value)),
         ExprKind::BuiltinCall { args, .. } | ExprKind::Call { args, .. } =>
             args.iter().any(expression_uses_array_runtime),
@@ -407,6 +407,34 @@ fn infer_expression_type(
         ExprKind::Number(_) => return Err("NaN e infinito no están soportados en funciones Cranelift".into()),
         ExprKind::Bool(_) => Some(ValueType::Bool),
         ExprKind::String(_) => Some(ValueType::String),
+        ExprKind::Map(entries) => {
+            let mut value_type = None;
+            for (key, value) in entries {
+                match &key.kind {
+                    ExprKind::Number(number) if number.is_finite() => {},
+                    ExprKind::Bool(_) | ExprKind::String(_) => {},
+                    ExprKind::Number(_) => return Err("NaN e infinito no están soportados como claves de mapa Cranelift".into()),
+                    _ => return Err("Las claves de mapa Cranelift deben ser literales number/bool/string".into()),
+                }
+                let item_type = match &value.kind {
+                    ExprKind::Number(number) if number.is_finite() => ValueType::Number,
+                    ExprKind::Number(_) => return Err("NaN e infinito no están soportados en mapas Cranelift".into()),
+                    ExprKind::Bool(_) => ValueType::Bool,
+                    ExprKind::String(_) => ValueType::String,
+                    _ => return Err("Los valores de mapa Cranelift deben ser literales homogéneos number/bool/string".into()),
+                };
+                if value_type.is_some_and(|previous| previous != item_type) {
+                    return Err("Los valores de un mapa local Cranelift deben ser homogéneos".into());
+                }
+                value_type = Some(item_type);
+            }
+            Some(match value_type.unwrap_or(ValueType::Number) {
+                ValueType::Number => ValueType::MapNumber,
+                ValueType::Bool => ValueType::MapBool,
+                ValueType::String => ValueType::MapString,
+                _ => unreachable!(),
+            })
+        }
         ExprKind::Array(items) => {
             let mut element_type = None;
             for item in items {
@@ -429,7 +457,7 @@ fn infer_expression_type(
         }
         ExprKind::Length(target) => {
             let target_type = infer_expression_type(target, values, bindings, returns)?;
-            if !matches!(target_type, Some(ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String)) {
+            if !matches!(target_type, Some(ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String | ValueType::MapNumber | ValueType::MapBool | ValueType::MapString)) {
                 return Err("len() en funciones Cranelift requiere un array o string local".into());
             }
             Some(ValueType::Number)
@@ -443,7 +471,10 @@ fn infer_expression_type(
                 Some(ValueType::ArrayNumber) => Some(ValueType::Number),
                 Some(ValueType::ArrayBool) => Some(ValueType::Bool),
                 Some(ValueType::String) => Some(ValueType::String),
-                _ => return Err("La indexación requiere un array o string local".into()),
+                Some(ValueType::MapNumber) => Some(ValueType::Number),
+                Some(ValueType::MapBool) => Some(ValueType::Bool),
+                Some(ValueType::MapString) => Some(ValueType::String),
+                _ => return Err("La indexación requiere un array, string o mapa local".into()),
             }
         }
         ExprKind::Read(binding) => values.get(binding).copied(),
@@ -579,7 +610,7 @@ fn infer_return_types(
         if !changed { break; }
     }
     for function in &program.functions {
-        if returns.get(&function.id).is_some_and(|ty| matches!(ty, ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String)) {
+        if returns.get(&function.id).is_some_and(|ty| matches!(ty, ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String | ValueType::MapNumber | ValueType::MapBool | ValueType::MapString)) {
             return Err(format!("FunctionId {} no puede devolver agregados todavía; arrays y strings locales sí están soportados", function.id.0));
         }
         if !returns.contains_key(&function.id) {
@@ -683,7 +714,7 @@ fn lower_expression_with_calls(
             let raw = builder.inst_results(call)[0];
             match target_return {
                 ValueType::Number => Ok(TypedValue { value: raw, ty: ValueType::Number }),
-                ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String => Err("Las funciones Cranelift todavía no admiten retornos agregados".into()),
+                ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String | ValueType::MapNumber | ValueType::MapBool | ValueType::MapString => Err("Las funciones Cranelift todavía no admiten retornos agregados".into()),
                 ValueType::Bool => {
                     let zero = builder.ins().f64const(0.0);
                     let predicate = builder.ins().fcmp(FloatCC::NotEqual, raw, zero);
@@ -746,7 +777,7 @@ fn lower_expression_with_calls(
             let result_cranelift_type = match yes_type {
                 ValueType::Number => types::F64,
                 ValueType::Bool => types::I8,
-                ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String => pointer_type,
+                ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String | ValueType::MapNumber | ValueType::MapBool | ValueType::MapString => pointer_type,
             };
             let then_block = builder.create_block();
             let else_block = builder.create_block();
@@ -995,7 +1026,7 @@ pub fn emit_function_object(
                                 return Err("Las celdas compartidas Cranelift de esta fase requieren number".into());
                             }
                             builder.ins().store(MemFlagsData::new(), lowered.value, pointer, 0);
-                        } else if matches!(lowered.ty, ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String) {
+                        } else if matches!(lowered.ty, ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String | ValueType::MapNumber | ValueType::MapBool | ValueType::MapString) {
                             if let Some(previous) = values.get(&binding) {
                                 if previous.ty != lowered.ty {
                                     return Err("Cambio de tipo en asignación Cranelift".into());
@@ -1042,7 +1073,7 @@ pub fn emit_function_object(
                     let no = builder.ins().f64const(0.0);
                     builder.ins().select(truth, yes, no)
                 }
-                ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String => return Err("No se pueden devolver agregados desde funciones Cranelift todavía".into()),
+                ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String | ValueType::MapNumber | ValueType::MapBool | ValueType::MapString => return Err("No se pueden devolver agregados desde funciones Cranelift todavía".into()),
             };
             builder.ins().return_(&[result]);
             }

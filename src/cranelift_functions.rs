@@ -1879,6 +1879,68 @@ mod tests {
         path
     }
 
+
+    #[test]
+    fn module_entrypoint_calls_a_declared_numeric_function() {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            use crate::hir::{ExprId, ExprKind, Expression, StmtId, StmtKind, Statement};
+            use std::{ffi::{c_void, CString}, os::unix::ffi::OsStrExt, process::Command};
+
+            let source = "let inc = |x| x + 1; let result = inc(41);";
+            let mut lexer = Lexer::new(source.to_string());
+            let tokens = lexer.tokenize().unwrap();
+            let mut parser = Parser::new(tokens);
+            let ast = parser.parse_program().unwrap();
+            let mut program = hir::lower(&ast).unwrap();
+            let result_binding = program.bindings.iter()
+                .find(|binding| binding.name == "result")
+                .expect("module result binding")
+                .id;
+            // Reuse the same synthetic module-return convention as the existing
+            // control-flow differential tests, without changing source syntax.
+            program.statements.push(Statement {
+                id: StmtId(90_000),
+                kind: StmtKind::Return(Expression {
+                    id: ExprId(90_000),
+                    kind: ExprKind::Read(result_binding),
+                }),
+            });
+            let plan = memory::plan(&program);
+            let object = std::env::temp_dir().join(format!(
+                "hacklang-cranelift-module-entry-{}-{}.o",
+                std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            emit_function_object(&program, &plan, &object).expect("emit module and functions");
+            let shared = object.with_extension("so");
+            let link = Command::new("cc")
+                .args(["-shared", "-o"])
+                .arg(&shared)
+                .arg(&object)
+                .output()
+                .expect("link Cranelift module object");
+            assert!(link.status.success(), "link failed: {}", String::from_utf8_lossy(&link.stderr));
+
+            #[link(name = "dl")]
+            unsafe extern "C" {
+                fn dlopen(filename: *const i8, flags: i32) -> *mut c_void;
+                fn dlsym(handle: *mut c_void, symbol: *const i8) -> *mut c_void;
+                fn dlclose(handle: *mut c_void) -> i32;
+            }
+            let filename = CString::new(shared.as_os_str().as_bytes()).unwrap();
+            let symbol = CString::new("hl_entry").unwrap();
+            let handle = unsafe { dlopen(filename.as_ptr(), 2) };
+            assert!(!handle.is_null(), "dlopen failed for module object");
+            let address = unsafe { dlsym(handle, symbol.as_ptr()) };
+            assert!(!address.is_null(), "missing hl_entry symbol");
+            let entry: extern "C" fn(*mut c_void) -> f64 = unsafe { std::mem::transmute(address) };
+            assert_eq!(entry(core::ptr::null_mut()), 42.0);
+            unsafe { dlclose(handle); }
+            let _ = std::fs::remove_file(shared);
+            let _ = std::fs::remove_file(object);
+        }
+    }
+
     #[test]
     fn executes_numeric_function_with_an_independent_activation() {
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

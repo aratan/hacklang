@@ -160,7 +160,7 @@ fn lower_array_index(
         _ => return Err("La indexación requiere un array local number/bool".into()),
     };
     if index.ty != ValueType::Number {
-        return Err("El índice de array Cranelift debe ser number".into());
+        return Err("El índice Cranelift debe ser number".into());
     }
     let index_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
     let index_pointer = builder.ins().stack_addr(pointer_type, index_slot, 0);
@@ -195,7 +195,7 @@ fn lower_array_index(
 
 fn expression_uses_array_runtime(expression: &Expression) -> bool {
     match &expression.kind {
-        ExprKind::Array(_) | ExprKind::Length(_) | ExprKind::Index { .. } => true,
+        ExprKind::Array(_) | ExprKind::String(_) | ExprKind::Length(_) | ExprKind::Index { .. } => true,
         ExprKind::Binary { left, right, .. } => expression_uses_array_runtime(left) || expression_uses_array_runtime(right),
         ExprKind::Ternary { condition, when_true, when_false } =>
             expression_uses_array_runtime(condition) || expression_uses_array_runtime(when_true) || expression_uses_array_runtime(when_false),
@@ -310,6 +310,7 @@ fn infer_expression_type(
         ExprKind::Number(value) if value.is_finite() => Some(ValueType::Number),
         ExprKind::Number(_) => return Err("NaN e infinito no están soportados en funciones Cranelift".into()),
         ExprKind::Bool(_) => Some(ValueType::Bool),
+        ExprKind::String(_) => Some(ValueType::String),
         ExprKind::Array(items) => {
             let mut element_type = None;
             for item in items {
@@ -332,8 +333,8 @@ fn infer_expression_type(
         }
         ExprKind::Length(target) => {
             let target_type = infer_expression_type(target, values, bindings, returns)?;
-            if !matches!(target_type, Some(ValueType::ArrayNumber | ValueType::ArrayBool)) {
-                return Err("len() en funciones Cranelift requiere un array local number/bool".into());
+            if !matches!(target_type, Some(ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String)) {
+                return Err("len() en funciones Cranelift requiere un array o string local".into());
             }
             Some(ValueType::Number)
         }
@@ -345,7 +346,8 @@ fn infer_expression_type(
             match target_type {
                 Some(ValueType::ArrayNumber) => Some(ValueType::Number),
                 Some(ValueType::ArrayBool) => Some(ValueType::Bool),
-                _ => return Err("La indexación requiere un array local number/bool".into()),
+                Some(ValueType::String) => Some(ValueType::String),
+                _ => return Err("La indexación requiere un array o string local".into()),
             }
         }
         ExprKind::Read(binding) => values.get(binding).copied(),
@@ -481,8 +483,8 @@ fn infer_return_types(
         if !changed { break; }
     }
     for function in &program.functions {
-        if returns.get(&function.id).is_some_and(|ty| matches!(ty, ValueType::ArrayNumber | ValueType::ArrayBool)) {
-            return Err(format!("FunctionId {} no puede devolver arrays todavía; los arrays locales sí están soportados", function.id.0));
+        if returns.get(&function.id).is_some_and(|ty| matches!(ty, ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String)) {
+            return Err(format!("FunctionId {} no puede devolver agregados todavía; arrays y strings locales sí están soportados", function.id.0));
         }
         if !returns.contains_key(&function.id) {
             return Err(format!("No se pudo inferir el tipo de retorno de FunctionId {}", function.id.0));

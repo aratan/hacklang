@@ -1,6 +1,6 @@
 # Cranelift runtime ABI
 
-Status: **Number/Bool, UTF-8 String, value-copy Array and ordered Map helpers, plus an opaque execution context with step-budget and heap-budget diagnostics, are implemented in a standalone Rust shared library; a generated Cranelift object calls scalar arithmetic and context step-budget helpers in Linux x86_64 CI; the runtime ABI has a first HIR lowering slice for `Length(Array([Number|Bool literals]))`: generated code constructs the array through `hl_cranelift_array_new`, calls `hl_cranelift_array_len`, and returns helper status codes unchanged. CI for this new lowering is pending. The previous PR head passed standalone runtime build, symbol checks, generated helper forwarding, C ABI smoke test, interpreter/native parity and release CLI checks.**
+Status: **The standalone Rust runtime and C ABI cover scalar values, UTF-8 strings, value-copy arrays/maps and execution-context budgets. Cranelift HIR lowering now emits `Length(Array([Number|Bool literals]))`. An ignored Linux x86_64 integration test links and executes the actual HIR-generated object against the shared runtime, checking non-empty and empty arrays plus error propagation. CI run #1862 is in progress for HEAD `2fe872abf9f1d821d9764642a274cf8026d908f3`; do not treat this increment as validated until that run passes.**
 
 The C backend remains the product backend. The Cranelift object emitters remain isolated from `hl run` and `hl build`.
 
@@ -45,7 +45,7 @@ Contract:
 - Rust compile-time assertions and tests pin value/map-entry layout, scalar semantics, nested aggregate copy behavior, malformed values and failure atomicity.
 - C static assertions independently pin the value and map-entry layouts. CI builds the cdylib, links a C caller against it and executes the smoke test.
 
-This ABI covers Number/Bool, context lifecycle/diagnostics, immutable UTF-8 strings, value-copy arrays and ordered maps. GC roots, closures, function values and full language-level aggregate integration remain undefined. The generated Cranelift object calls the Number add helper and the context step-budget helper. An additional generated-object test now calls `hl_cranelift_array_len` against a context-owned array; its first CI result is pending. The C client exercises context diagnostics.
+This ABI covers Number/Bool, context lifecycle/diagnostics, immutable UTF-8 strings, value-copy arrays and ordered maps. GC roots, closures, function values and full language-level aggregate integration remain undefined. The generated Cranelift objects call the Number add helper, context step-budget helper and aggregate helpers. The new HIR integration test executes the object emitted by `emit_array_length_object` itself (not a forwarding stub), links it against the standalone runtime, and checks: a two-item Number/Bool array returns length 2; an empty array returns 0; a null runtime context returns `HL_RUNTIME_NULL_POINTER` unchanged and leaves the caller's output slot untouched. The C client exercises context diagnostics. CI run #1862 must pass before these runtime-execution claims are considered validated.
 
 ## Helper manifest and remaining proposals
 
@@ -77,7 +77,7 @@ The manifest deliberately leaves undecided:
 - [x] Validate the generated-object call to the context step helper in Linux x86_64 CI (run #1724, HEAD `e47343885e93d4054837ee388b3c683d2cec114c`).
 - [x] Add an opaque context, evaluation-step budget and bounded diagnostic transport.
 - [x] Add a context byte budget for string payloads and per-handle descriptors.
-- [ ] Validate generated-object calls to aggregate helpers in Linux x86_64 CI (array-length helper test added; awaiting green run).\n- [ ] Propagate runtime context and diagnostics through general generated HackLang functions.
+- [ ] Validate execution of the actual HIR-generated aggregate object against the standalone runtime in Linux x86_64 CI (non-empty, empty and error-propagation cases added; run #1862 pending).\n- [ ] Propagate runtime context and diagnostics through general generated HackLang functions.
 - [x] Add context-owned UTF-8 strings with byte-budget enforcement and C ABI tests.
 - [x] Add heterogeneous value-copy arrays with nested deep clone, indexed get/set, recursive equality and byte-budget enforcement.
 - [x] Add ordered maps with deep-copy semantics, recursive key equality, first-match lookup/update, insertion and byte-budget enforcement.

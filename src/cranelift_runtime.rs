@@ -121,6 +121,20 @@ pub const HELPERS: &[RuntimeHelper] = &[
         phase: HelperPhase::ImplementedInRuntime,
     },
     RuntimeHelper {
+        symbol: "hl_cranelift_fs_read",
+        signature: "i32(HlCraneliftContext *context, const HlCraneliftValue *path, HlCraneliftValue *out_value)",
+        effects: HEAP_ALLOCATING,
+        failure: FailureMode::StatusWithContextDiagnostic,
+        phase: HelperPhase::ImplementedInRuntime,
+    },
+    RuntimeHelper {
+        symbol: "hl_cranelift_fs_write",
+        signature: "i32(HlCraneliftContext *context, const HlCraneliftValue *path, const HlCraneliftValue *content, HlCraneliftValue *out_value)",
+        effects: CONTEXT_MUTATING,
+        failure: FailureMode::StatusWithContextDiagnostic,
+        phase: HelperPhase::ImplementedInRuntime,
+    },
+    RuntimeHelper {
         symbol: "hl_cranelift_context_output_copy",
         signature: "i32(const HlCraneliftContext *context, uint8_t *out_bytes, size_t capacity, size_t *out_length)",
         effects: PURE,

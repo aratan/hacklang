@@ -604,6 +604,9 @@ fn lower_expression_with_calls(
     pointer_type: cranelift_codegen::ir::Type,
 ) -> Result<TypedValue, String> {
     match &expression.kind {
+        ExprKind::Read(binding) if values.get(binding).is_some_and(|value| value.ty == ValueType::String) => {
+            Ok(values[binding])
+        }
         ExprKind::Read(binding) if values.get(binding).is_some_and(|value| matches!(value.ty, ValueType::ArrayNumber | ValueType::ArrayBool)) => {
             let value = values[binding];
             let helpers = runtime_helpers.ok_or_else(|| "Runtime Cranelift de arrays no declarado".to_string())?;
@@ -613,14 +616,22 @@ fn lower_expression_with_calls(
             let helpers = runtime_helpers.ok_or_else(|| "Runtime Cranelift de arrays no declarado".to_string())?;
             lower_array_literal(builder, runtime_context, items, helpers, pointer_type)
         },
+        ExprKind::String(value) => {
+            let helpers = runtime_helpers.ok_or_else(|| "Runtime Cranelift de strings no declarado".to_string())?;
+            lower_string_literal(builder, runtime_context, value, helpers, pointer_type)
+        },
         ExprKind::Length(target) => {
             let array = match &target.kind {
                 ExprKind::Read(binding) => values.get(binding).copied()
                     .ok_or_else(|| format!("Array local no inicializado: BindingId {}", binding.0))?,
                 _ => lower_expression_with_calls(builder, runtime_context, target, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures, runtime_helpers, pointer_type)?,
             };
-            let helpers = runtime_helpers.ok_or_else(|| "Runtime Cranelift de arrays no declarado".to_string())?;
-            lower_array_length(builder, runtime_context, array, helpers, pointer_type)
+            let helpers = runtime_helpers.ok_or_else(|| "Runtime Cranelift de agregados no declarado".to_string())?;
+            match array.ty {
+                ValueType::String => lower_string_length(builder, runtime_context, array, helpers, pointer_type),
+                ValueType::ArrayNumber | ValueType::ArrayBool => lower_array_length(builder, runtime_context, array, helpers, pointer_type),
+                _ => Err("len() requiere un array o string local".into()),
+            }
         }
         ExprKind::Index { target, index } => {
             let array = match &target.kind {
@@ -629,8 +640,12 @@ fn lower_expression_with_calls(
                 _ => lower_expression_with_calls(builder, runtime_context, target, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures, runtime_helpers, pointer_type)?,
             };
             let index = lower_expression_with_calls(builder, runtime_context, index, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures, runtime_helpers, pointer_type)?;
-            let helpers = runtime_helpers.ok_or_else(|| "Runtime Cranelift de arrays no declarado".to_string())?;
-            lower_array_index(builder, runtime_context, array, index, helpers, pointer_type)
+            let helpers = runtime_helpers.ok_or_else(|| "Runtime Cranelift de agregados no declarado".to_string())?;
+            match array.ty {
+                ValueType::String => lower_string_index(builder, runtime_context, array, index, helpers, pointer_type),
+                ValueType::ArrayNumber | ValueType::ArrayBool => lower_array_index(builder, runtime_context, array, index, helpers, pointer_type),
+                _ => Err("La indexación requiere un array o string local".into()),
+            }
         }
         ExprKind::Read(binding) if cell_ptrs.contains_key(binding) => {
             let pointer = cell_ptrs[binding];
@@ -668,7 +683,7 @@ fn lower_expression_with_calls(
             let raw = builder.inst_results(call)[0];
             match target_return {
                 ValueType::Number => Ok(TypedValue { value: raw, ty: ValueType::Number }),
-                ValueType::ArrayNumber | ValueType::ArrayBool => Err("Las funciones Cranelift todavía no admiten retornos agregados".into()),
+                ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String => Err("Las funciones Cranelift todavía no admiten retornos agregados".into()),
                 ValueType::Bool => {
                     let zero = builder.ins().f64const(0.0);
                     let predicate = builder.ins().fcmp(FloatCC::NotEqual, raw, zero);
@@ -731,7 +746,7 @@ fn lower_expression_with_calls(
             let result_cranelift_type = match yes_type {
                 ValueType::Number => types::F64,
                 ValueType::Bool => types::I8,
-                ValueType::ArrayNumber | ValueType::ArrayBool => pointer_type,
+                ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String => pointer_type,
             };
             let then_block = builder.create_block();
             let else_block = builder.create_block();
@@ -980,7 +995,7 @@ pub fn emit_function_object(
                                 return Err("Las celdas compartidas Cranelift de esta fase requieren number".into());
                             }
                             builder.ins().store(MemFlagsData::new(), lowered.value, pointer, 0);
-                        } else if matches!(lowered.ty, ValueType::ArrayNumber | ValueType::ArrayBool) {
+                        } else if matches!(lowered.ty, ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String) {
                             if let Some(previous) = values.get(&binding) {
                                 if previous.ty != lowered.ty {
                                     return Err("Cambio de tipo en asignación Cranelift".into());
@@ -1027,7 +1042,7 @@ pub fn emit_function_object(
                     let no = builder.ins().f64const(0.0);
                     builder.ins().select(truth, yes, no)
                 }
-                ValueType::ArrayNumber | ValueType::ArrayBool => return Err("No se pueden devolver arrays desde funciones Cranelift todavía".into()),
+                ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String => return Err("No se pueden devolver agregados desde funciones Cranelift todavía".into()),
             };
             builder.ins().return_(&[result]);
             }

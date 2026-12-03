@@ -203,6 +203,13 @@ mod tests {
         assert_eq!(status, 0);
         assert_eq!(output.as_number(), Some(13.0));
 
+        let step_symbol = CString::new("hl_consume_step").unwrap();
+        let step_address = unsafe { dlsym(handle, step_symbol.as_ptr()) };
+        assert!(!step_address.is_null(), "generated hl_consume_step symbol missing");
+        let consume_step: unsafe extern "C" fn(*mut HlCraneliftContext) -> i32 =
+            unsafe { std::mem::transmute(step_address) };
+        let mut runtime_context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(2, 1024, &mut runtime_context), 0);
         let array_len_symbol = CString::new("hl_array_len").unwrap();
         let array_len_address = unsafe { dlsym(handle, array_len_symbol.as_ptr()) };
         assert!(!array_len_address.is_null(), "generated hl_array_len symbol missing");
@@ -223,13 +230,6 @@ mod tests {
         assert_eq!(unsafe { array_len(runtime_context, &array_value, &mut array_length) }, 0);
         assert_eq!(array_length, 2);
 
-        let step_symbol = CString::new("hl_consume_step").unwrap();
-        let step_address = unsafe { dlsym(handle, step_symbol.as_ptr()) };
-        assert!(!step_address.is_null(), "generated hl_consume_step symbol missing");
-        let consume_step: unsafe extern "C" fn(*mut HlCraneliftContext) -> i32 =
-            unsafe { std::mem::transmute(step_address) };
-        let mut runtime_context = core::ptr::null_mut();
-        assert_eq!(hl_cranelift_context_create(2, 1024, &mut runtime_context), 0);
         assert_eq!(unsafe { consume_step(runtime_context) }, 0);
         assert_eq!(unsafe { consume_step(runtime_context) }, 0);
         assert_eq!(unsafe { consume_step(runtime_context) }, HL_RUNTIME_RESOURCE_LIMIT);

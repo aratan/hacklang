@@ -29,6 +29,10 @@ struct RuntimeFunctionRefs {
     string_new: cranelift_codegen::ir::FuncRef,
     string_len: cranelift_codegen::ir::FuncRef,
     string_index: cranelift_codegen::ir::FuncRef,
+    map_new: cranelift_codegen::ir::FuncRef,
+    map_clone: cranelift_codegen::ir::FuncRef,
+    map_len: cranelift_codegen::ir::FuncRef,
+    map_get: cranelift_codegen::ir::FuncRef,
     record_error: cranelift_codegen::ir::FuncRef,
 }
 
@@ -289,14 +293,205 @@ fn lower_string_index(
     Ok(TypedValue { value: output, ty: ValueType::String })
 }
 
+
+fn write_typed_value(
+    builder: &mut FunctionBuilder<'_>,
+    destination: cranelift_codegen::ir::Value,
+    value: TypedValue,
+    pointer_type: cranelift_codegen::ir::Type,
+) -> Result<(), String> {
+    let (tag, payload) = match value.ty {
+        ValueType::Number => (1i64, builder.ins().bitcast(types::I64, MemFlagsData::new(), value.value)),
+        ValueType::Bool => (2i64, builder.ins().uextend(types::I64, value.value)),
+        ValueType::String => {
+            for (offset, ty) in [(0, types::I32), (4, types::I32), (8, types::I64)] {
+                let part = builder.ins().load(ty, MemFlagsData::new(), value.value, offset);
+                builder.ins().store(MemFlagsData::new(), part, destination, offset);
+            }
+            return Ok(());
+        }
+        _ => return Err("Las claves/valores de mapa Cranelift deben ser number/bool/string".into()),
+    };
+    let tag_value = builder.ins().iconst(types::I32, tag);
+    builder.ins().store(MemFlagsData::new(), tag_value, destination, 0);
+    let flags = builder.ins().iconst(types::I32, 0);
+    builder.ins().store(MemFlagsData::new(), flags, destination, 4);
+    builder.ins().store(MemFlagsData::new(), payload, destination, 8);
+    let _ = pointer_type;
+    Ok(())
+}
+
+fn write_map_literal_value(
+    builder: &mut FunctionBuilder<'_>,
+    runtime_context: cranelift_codegen::ir::Value,
+    expression: &Expression,
+    destination: cranelift_codegen::ir::Value,
+    helpers: &RuntimeFunctionRefs,
+    pointer_type: cranelift_codegen::ir::Type,
+) -> Result<(), String> {
+    match &expression.kind {
+        ExprKind::Number(value) if value.is_finite() => {
+            let tag = builder.ins().iconst(types::I32, 1);
+            let flags = builder.ins().iconst(types::I32, 0);
+            let payload = builder.ins().iconst(types::I64, value.to_bits() as i64);
+            builder.ins().store(MemFlagsData::new(), tag, destination, 0);
+            builder.ins().store(MemFlagsData::new(), flags, destination, 4);
+            builder.ins().store(MemFlagsData::new(), payload, destination, 8);
+            Ok(())
+        }
+        ExprKind::Bool(value) => {
+            let tag = builder.ins().iconst(types::I32, 2);
+            let flags = builder.ins().iconst(types::I32, 0);
+            let payload = builder.ins().iconst(types::I64, i64::from(*value));
+            builder.ins().store(MemFlagsData::new(), tag, destination, 0);
+            builder.ins().store(MemFlagsData::new(), flags, destination, 4);
+            builder.ins().store(MemFlagsData::new(), payload, destination, 8);
+            Ok(())
+        }
+        ExprKind::String(value) => {
+            let lowered = lower_string_literal(builder, runtime_context, value, helpers, pointer_type)?;
+            write_typed_value(builder, destination, lowered, pointer_type)
+        }
+        _ => Err("Los mapas locales Cranelift admiten claves y valores literales number/bool/string".into()),
+    }
+}
+
+fn lower_map_literal(
+    builder: &mut FunctionBuilder<'_>,
+    runtime_context: cranelift_codegen::ir::Value,
+    entries: &[(Expression, Expression)],
+    helpers: &RuntimeFunctionRefs,
+    pointer_type: cranelift_codegen::ir::Type,
+) -> Result<TypedValue, String> {
+    let value_type = match entries.first().map(|(_, value)| &value.kind) {
+        Some(ExprKind::Bool(_)) => ValueType::MapBool,
+        Some(ExprKind::String(_)) => ValueType::MapString,
+        _ => ValueType::MapNumber,
+    };
+    let output_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+    let output = builder.ins().stack_addr(pointer_type, output_slot, 0);
+    let tag = builder.ins().iconst(types::I32, 5);
+    builder.ins().store(MemFlagsData::new(), tag, output, 0);
+    let flags = builder.ins().iconst(types::I32, 0);
+    builder.ins().store(MemFlagsData::new(), flags, output, 4);
+    let payload = builder.ins().iconst(types::I64, 0);
+    builder.ins().store(MemFlagsData::new(), payload, output, 8);
+
+    let entries_pointer = if entries.is_empty() {
+        builder.ins().iconst(pointer_type, 0)
+    } else {
+        let bytes = entries.len().checked_mul(32).and_then(|n| u32::try_from(n).ok())
+            .ok_or("Map literal demasiado grande")?;
+        let entries_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, bytes, 3));
+        for (index, (key, value)) in entries.iter().enumerate() {
+            let offset = i32::try_from(index.checked_mul(32).ok_or("Map literal demasiado grande")?)
+                .map_err(|_| "Map literal demasiado grande")?;
+            let key_pointer = builder.ins().stack_addr(pointer_type, entries_slot, offset);
+            let value_pointer = builder.ins().stack_addr(pointer_type, entries_slot, offset + 16);
+            write_map_literal_value(builder, runtime_context, key, key_pointer, helpers, pointer_type)?;
+            write_map_literal_value(builder, runtime_context, value, value_pointer, helpers, pointer_type)?;
+        }
+        builder.ins().stack_addr(pointer_type, entries_slot, 0)
+    };
+    let length = builder.ins().iconst(pointer_type, entries.len() as i64);
+    let call = builder.ins().call(helpers.map_new, &[runtime_context, entries_pointer, length, output]);
+    let status = builder.inst_results(call)[0];
+    record_runtime_status(builder, runtime_context, status, helpers);
+    Ok(TypedValue { value: output, ty: value_type })
+}
+
+fn clone_map_value(
+    builder: &mut FunctionBuilder<'_>,
+    runtime_context: cranelift_codegen::ir::Value,
+    source: cranelift_codegen::ir::Value,
+    ty: ValueType,
+    helpers: &RuntimeFunctionRefs,
+    pointer_type: cranelift_codegen::ir::Type,
+) -> TypedValue {
+    let output_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+    let output = builder.ins().stack_addr(pointer_type, output_slot, 0);
+    let tag = builder.ins().iconst(types::I32, 5);
+    builder.ins().store(MemFlagsData::new(), tag, output, 0);
+    let flags = builder.ins().iconst(types::I32, 0);
+    builder.ins().store(MemFlagsData::new(), flags, output, 4);
+    let payload = builder.ins().iconst(types::I64, 0);
+    builder.ins().store(MemFlagsData::new(), payload, output, 8);
+    let call = builder.ins().call(helpers.map_clone, &[runtime_context, source, output]);
+    let status = builder.inst_results(call)[0];
+    record_runtime_status(builder, runtime_context, status, helpers);
+    TypedValue { value: output, ty }
+}
+
+fn lower_map_length(
+    builder: &mut FunctionBuilder<'_>,
+    runtime_context: cranelift_codegen::ir::Value,
+    map: TypedValue,
+    helpers: &RuntimeFunctionRefs,
+    pointer_type: cranelift_codegen::ir::Type,
+) -> Result<TypedValue, String> {
+    if !matches!(map.ty, ValueType::MapNumber | ValueType::MapBool | ValueType::MapString) {
+        return Err("len() requiere un mapa local".into());
+    }
+    let slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let output = builder.ins().stack_addr(pointer_type, slot, 0);
+    let zero = builder.ins().iconst(pointer_type, 0);
+    builder.ins().store(MemFlagsData::new(), zero, output, 0);
+    let call = builder.ins().call(helpers.map_len, &[runtime_context, map.value, output]);
+    let status = builder.inst_results(call)[0];
+    record_runtime_status(builder, runtime_context, status, helpers);
+    let length = builder.ins().load(pointer_type, MemFlagsData::new(), output, 0);
+    let value = builder.ins().fcvt_from_uint(types::F64, length);
+    Ok(TypedValue { value, ty: ValueType::Number })
+}
+
+fn lower_map_index(
+    builder: &mut FunctionBuilder<'_>,
+    runtime_context: cranelift_codegen::ir::Value,
+    map: TypedValue,
+    key: TypedValue,
+    helpers: &RuntimeFunctionRefs,
+    pointer_type: cranelift_codegen::ir::Type,
+) -> Result<TypedValue, String> {
+    let result_type = match map.ty {
+        ValueType::MapNumber => ValueType::Number,
+        ValueType::MapBool => ValueType::Bool,
+        ValueType::MapString => ValueType::String,
+        _ => return Err("La indexación requiere un mapa local".into()),
+    };
+    let key_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+    let key_pointer = builder.ins().stack_addr(pointer_type, key_slot, 0);
+    write_typed_value(builder, key_pointer, key, pointer_type)?;
+    let output_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+    let output = builder.ins().stack_addr(pointer_type, output_slot, 0);
+    let tag = match result_type { ValueType::Number => 1, ValueType::Bool => 2, ValueType::String => 3, _ => unreachable!() };
+    let tag_value = builder.ins().iconst(types::I32, tag);
+    builder.ins().store(MemFlagsData::new(), tag_value, output, 0);
+    let flags = builder.ins().iconst(types::I32, 0);
+    builder.ins().store(MemFlagsData::new(), flags, output, 4);
+    let payload = builder.ins().iconst(types::I64, 0);
+    builder.ins().store(MemFlagsData::new(), payload, output, 8);
+    let call = builder.ins().call(helpers.map_get, &[runtime_context, map.value, key_pointer, output]);
+    let status = builder.inst_results(call)[0];
+    record_runtime_status(builder, runtime_context, status, helpers);
+    if result_type == ValueType::String {
+        return Ok(TypedValue { value: output, ty: result_type });
+    }
+    let payload = builder.ins().load(types::I64, MemFlagsData::new(), output, 8);
+    let value = match result_type {
+        ValueType::Number => builder.ins().bitcast(types::F64, MemFlagsData::new(), payload),
+        ValueType::Bool => builder.ins().ireduce(types::I8, payload),
+        _ => unreachable!(),
+    };
+    Ok(TypedValue { value, ty: result_type })
+}
+
 fn expression_uses_array_runtime(expression: &Expression) -> bool {
     match &expression.kind {
         ExprKind::Array(_) | ExprKind::String(_) | ExprKind::Length(_) | ExprKind::Index { .. } => true,
         ExprKind::Binary { left, right, .. } => expression_uses_array_runtime(left) || expression_uses_array_runtime(right),
         ExprKind::Ternary { condition, when_true, when_false } =>
             expression_uses_array_runtime(condition) || expression_uses_array_runtime(when_true) || expression_uses_array_runtime(when_false),
-        ExprKind::Map(entries) => true || entries.iter().any(|(key, value)|
-            expression_uses_array_runtime(key) || expression_uses_array_runtime(value)),
+        ExprKind::Map(_) => true,
         ExprKind::BuiltinCall { args, .. } | ExprKind::Call { args, .. } =>
             args.iter().any(expression_uses_array_runtime),
         _ => false,

@@ -1394,9 +1394,18 @@ pub fn emit_function_object(
                         }
                         Ok(())
                     };
+                    let mut write_index = |builder: &mut FunctionBuilder<'_>, binding: BindingId, indices: &[Expression], value: &Expression, values: &mut Values| {
+                        let helpers = runtime_helpers.as_ref()
+                            .ok_or_else(|| "Runtime Cranelift de agregados no declarado".to_string())?;
+                        lower_index_assignment(
+                            builder, runtime_context, binding, indices, value, values,
+                            &bindings, &returns, &local_function_refs, &arities, &cell_ptrs,
+                            &function_captures, helpers, pointer_type
+                        )
+                    };
                     let reachable = lower_statements_with(
                         &mut builder, &function.body.statements, &mut values, &mut loops,
-                        &mut lower_expr, &mut write_binding
+                        &mut lower_expr, &mut write_binding, &mut write_index
                     )?;
                     if reachable {
                         Some(TypedValue { value: builder.ins().f64const(0.0), ty: ValueType::Number })

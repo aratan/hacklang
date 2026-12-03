@@ -1354,6 +1354,14 @@ fn lower_expression_with_calls(
             builder.seal_block(merge_block);
             Ok(TypedValue { value: result, ty: yes_type })
         }
+        ExprKind::Builtin(builtin) => Err(format!(
+            "Builtin {:?} no soportado por Cranelift: falta una implementación en el runtime standalone",
+            builtin
+        )),
+        ExprKind::BuiltinCall { builtin, .. } => Err(format!(
+            "Builtin {:?} no soportado por Cranelift: falta una implementación en el runtime standalone",
+            builtin
+        )),
         _ => crate::cranelift_typed::lower_expression(builder, expression, values),
     }
 }

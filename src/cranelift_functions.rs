@@ -1228,10 +1228,12 @@ fn lower_expression_with_calls(
                 ))?;
                 lowered_args.push(pointer);
             }
-            for argument in args {
+            for (index, argument) in args.iter().enumerate() {
                 let value = lower_expression_with_calls(builder, runtime_context, argument, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures, runtime_helpers, pointer_type)?;
-                if value.ty != ValueType::Number {
-                    return Err("La primera ABI de funciones Cranelift solo admite parámetros number".into());
+                let expected = parameter_types.get(&target).and_then(|types| types.get(index)).copied()
+                    .ok_or_else(|| format!("Tipo de parámetro desconocido para FunctionId {}", target.0))?;
+                if value.ty != expected {
+                    return Err(format!("El parámetro {} de FunctionId {} requiere {:?} y recibió {:?}", index, target.0, expected, value.ty));
                 }
                 lowered_args.push(value.value);
             }
@@ -1396,7 +1398,11 @@ pub fn emit_function_object(
     let pointer_type = module.target_config().pointer_type();
     let uses_array_runtime = program.functions.iter().any(|function|
         function.body.expression.as_ref().is_some_and(expression_uses_array_runtime)
-            || statements_use_array_runtime(&function.body.statements));
+            || statements_use_array_runtime(&function.body.statements)
+            || parameter_types[&function.id].iter().any(|ty| matches!(ty,
+                ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String |
+                ValueType::MapNumber | ValueType::MapBool | ValueType::MapString
+            )));
     let runtime_helper_ids = if uses_array_runtime {
         let mut array_new_signature = module.make_signature();
         array_new_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type)]);
@@ -1486,7 +1492,15 @@ pub fn emit_function_object(
             signature.params.push(AbiParam::new(pointer_type)); // hidden HlCraneliftValue* aggregate return slot
         }
         for _ in &function_captures[&function.id] { signature.params.push(AbiParam::new(pointer_type)); }
-        for _ in &function.params { signature.params.push(AbiParam::new(types::F64)); }
+        for parameter in &parameter_types[&function.id] {
+            let abi_type = match parameter {
+                ValueType::Number => types::F64,
+                ValueType::Bool => types::I8,
+                ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String |
+                ValueType::MapNumber | ValueType::MapBool | ValueType::MapString => pointer_type,
+            };
+            signature.params.push(AbiParam::new(abi_type));
+        }
         signature.returns.push(AbiParam::new(types::F64));
         let id = module.declare_function(
             &format!("hl_fn_{}", function.id.0),
@@ -1569,12 +1583,40 @@ pub fn emit_function_object(
             }
             for (parameter_index, binding) in function.params.iter().enumerate() {
                 let value = planned_parameters[parameter_index];
+                let value_type = parameter_types[&function.id][parameter_index];
                 if activation.cell_slots.contains_key(binding) {
+                    if value_type != ValueType::Number {
+                        return Err("Los parámetros agregados/bool capturados aún no están soportados".into());
+                    }
                     let pointer = cell_ptrs.get(binding).copied()
                         .ok_or_else(|| format!("Falta celda planificada para parámetro {}", binding.0))?;
                     builder.ins().store(MemFlagsData::new(), value, pointer, 0);
-                } else {
                     values.insert(*binding, TypedValue { value, ty: ValueType::Number });
+                } else if matches!(value_type,
+                    ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String |
+                    ValueType::MapNumber | ValueType::MapBool | ValueType::MapString
+                ) {
+                    let destination = planned_frame_pointers.get(binding).copied()
+                        .ok_or_else(|| format!("Parámetro agregado {} sin slot en FunctionActivationPlan", binding.0))?;
+                    if value_type == ValueType::String {
+                        for (offset, ty) in [(0, types::I32), (4, types::I32), (8, types::I64)] {
+                            let part = builder.ins().load(ty, MemFlagsData::new(), value, offset);
+                            builder.ins().store(MemFlagsData::new(), part, destination, offset);
+                        }
+                    } else {
+                        let helpers = runtime_helpers.as_ref().ok_or_else(|| "Runtime Cranelift de parámetros agregados no declarado".to_string())?;
+                        let clone_helper = match value_type {
+                            ValueType::ArrayNumber | ValueType::ArrayBool => helpers.array_clone,
+                            ValueType::MapNumber | ValueType::MapBool | ValueType::MapString => helpers.map_clone,
+                            _ => unreachable!(),
+                        };
+                        let call = builder.ins().call(clone_helper, &[runtime_context, value, destination]);
+                        let status = builder.inst_results(call)[0];
+                        record_runtime_status(&mut builder, runtime_context, status, helpers);
+                    }
+                    values.insert(*binding, TypedValue { value: destination, ty: value_type });
+                } else {
+                    values.insert(*binding, TypedValue { value, ty: value_type });
                 }
             }
 

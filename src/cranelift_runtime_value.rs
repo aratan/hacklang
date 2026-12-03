@@ -423,23 +423,20 @@ fn runtime_string<'a>(context: &'a HlCraneliftContext, value: &HlCraneliftValue)
     core::str::from_utf8(bytes).map_err(|_| HL_RUNTIME_INVALID_UTF8)
 }
 
-/// Read a UTF-8 file using the same permission, path and size contract as the
-/// interpreter. Filesystem access remains disabled unless HACKLANG_ALLOW_FS=1.
-#[unsafe(no_mangle)]
-pub extern "C" fn hl_cranelift_fs_read(
-    context: *mut HlCraneliftContext,
+fn fs_read_with_permission(
+    context: &mut HlCraneliftContext,
     path_value: *const HlCraneliftValue,
     out_value: *mut HlCraneliftValue,
+    allowed: bool,
 ) -> i32 {
-    if context.is_null() || path_value.is_null() || out_value.is_null() { return HL_RUNTIME_NULL_POINTER; }
-    let context = unsafe { &mut *context };
+    if path_value.is_null() || out_value.is_null() { return HL_RUNTIME_NULL_POINTER; }
     if context.error_code != HL_RUNTIME_OK { return context.error_code; }
     let path_value = unsafe { *path_value };
     let path = match runtime_string(context, &path_value) {
         Ok(path) => path.to_string(),
         Err(status) => return status,
     };
-    let content = match crate::stdlib_fs::read_file(&path) {
+    let content = match crate::stdlib_fs::read_file_with_permission(&path, allowed) {
         Ok(content) => content,
         Err(error) => return fs_record_error(context, error),
     };
@@ -451,18 +448,16 @@ pub extern "C" fn hl_cranelift_fs_read(
     status
 }
 
-/// Create a file exclusively. Existing files are never overwritten.
-#[unsafe(no_mangle)]
-pub extern "C" fn hl_cranelift_fs_write(
-    context: *mut HlCraneliftContext,
+fn fs_write_with_permission(
+    context: &mut HlCraneliftContext,
     path_value: *const HlCraneliftValue,
     content_value: *const HlCraneliftValue,
     out_value: *mut HlCraneliftValue,
+    allowed: bool,
 ) -> i32 {
-    if context.is_null() || path_value.is_null() || content_value.is_null() || out_value.is_null() {
+    if path_value.is_null() || content_value.is_null() || out_value.is_null() {
         return HL_RUNTIME_NULL_POINTER;
     }
-    let context = unsafe { &mut *context };
     if context.error_code != HL_RUNTIME_OK { return context.error_code; }
     let path_value = unsafe { *path_value };
     let content_value = unsafe { *content_value };
@@ -474,11 +469,43 @@ pub extern "C" fn hl_cranelift_fs_write(
         Ok(content) => content.to_string(),
         Err(status) => return status,
     };
-    if let Err(error) = crate::stdlib_fs::write_file_exclusive(&path, &content) {
+    if let Err(error) = crate::stdlib_fs::write_file_exclusive_with_permission(&path, &content, allowed) {
         return fs_record_error(context, error);
     }
     unsafe { out_value.write(HlCraneliftValue::boolean(true)); }
     HL_RUNTIME_OK
+}
+
+/// Read a UTF-8 file using the same permission, path and size contract as the
+/// interpreter. Filesystem access remains disabled unless HACKLANG_ALLOW_FS=1.
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_fs_read(
+    context: *mut HlCraneliftContext,
+    path_value: *const HlCraneliftValue,
+    out_value: *mut HlCraneliftValue,
+) -> i32 {
+    if context.is_null() { return HL_RUNTIME_NULL_POINTER; }
+    let context = unsafe { &mut *context };
+    fs_read_with_permission(
+        context, path_value, out_value,
+        crate::stdlib_fs::filesystem_permission_granted()
+    )
+}
+
+/// Create a file exclusively. Existing files are never overwritten.
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_fs_write(
+    context: *mut HlCraneliftContext,
+    path_value: *const HlCraneliftValue,
+    content_value: *const HlCraneliftValue,
+    out_value: *mut HlCraneliftValue,
+) -> i32 {
+    if context.is_null() { return HL_RUNTIME_NULL_POINTER; }
+    let context = unsafe { &mut *context };
+    fs_write_with_permission(
+        context, path_value, content_value, out_value,
+        crate::stdlib_fs::filesystem_permission_granted()
+    )
 }
 
 /// Maximum accumulated output per execution context (1 MiB).

@@ -639,7 +639,7 @@ mod tests {
         std::fs::remove_file(&map_shared).expect("remove linked map function object");
 
         // Bool-valued maps feed native control-flow conditions.
-        let bool_map_source = "let check = |n| (let values = @(\\\"enabled\\\": true); if (values[\\\"enabled\\\"]) (return n + 1;); return n;);";
+        let bool_map_source = "let check = |n| (let values = @(\"enabled\": true); if (values[\"enabled\"]) (return n + 1;); return n;);";
         let bool_map_object = std::env::temp_dir().join(format!("{stem}-map-bool.o"));
         let bool_map_shared = std::env::temp_dir().join(format!("{stem}-map-bool.so"));
         let bool_map_program = emit(bool_map_source, &bool_map_object);
@@ -662,7 +662,7 @@ mod tests {
         std::fs::remove_file(&bool_map_shared).expect("remove linked bool-valued map object");
 
         // String-valued maps return context-owned strings through map_get.
-        let string_map_source = "let check = |n| (let values = @(\\\"text\\\": \\\"aé\\\"); return len(values[\\\"text\\\"]) + n;);";
+        let string_map_source = "let check = |n| (let values = @(\"text\": \"aé\"); return len(values[\"text\"]) + n;);";
         let string_map_object = std::env::temp_dir().join(format!("{stem}-map-string.o"));
         let string_map_shared = std::env::temp_dir().join(format!("{stem}-map-string.so"));
         let string_map_program = emit(string_map_source, &string_map_object);

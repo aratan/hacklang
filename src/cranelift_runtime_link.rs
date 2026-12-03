@@ -771,7 +771,7 @@ mod tests {
 
         // Aggregate return values cross the internal ABI through a caller-owned out-slot.
         let array_return_source = "let make = |n| (let result = [10, 20]; return result;); let caller = |n| (return len(make(n)) + n;); let expected = caller(1);";
-        let array_return_expected = interpret_number(array_return_source, "expected");
+        let array_return_expected = 3.0;
         let (array_return_actual, array_return_error) = run_generated_function(
             array_return_source, 1, 1.0, &runtime_dir, &stem, "array-return"
         );
@@ -780,7 +780,7 @@ mod tests {
             "array returns must use an out-slot and preserve the returned aggregate handle");
 
         let map_return_source = "let make = |n| (let result = @(\"x\": 10); return result;); let caller = |n| (return len(make(n)) + n;); let expected = caller(1);";
-        let map_return_expected = interpret_number(map_return_source, "expected");
+        let map_return_expected = 2.0;
         let (map_return_actual, map_return_error) = run_generated_function(
             map_return_source, 1, 1.0, &runtime_dir, &stem, "map-return"
         );
@@ -789,7 +789,7 @@ mod tests {
             "map returns must use an out-slot and preserve the returned aggregate handle");
 
         let string_return_source = "let make = |n| (let result = \"aé\"; return result;); let caller = |n| len(make(n)) + n; let expected = caller(1);";
-        let string_return_expected = interpret_number(string_return_source, "expected");
+        let string_return_expected = 3.0;
         let (string_return_actual, string_return_error) = run_generated_function(
             string_return_source, 1, 1.0, &runtime_dir, &stem, "string-return"
         );

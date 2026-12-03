@@ -25,6 +25,8 @@ pub const HL_RUNTIME_OUT_OF_BOUNDS: i32 = 11;
 pub const HL_RUNTIME_KEY_NOT_FOUND: i32 = 12;
 pub const HL_RUNTIME_END_OF_INPUT: i32 = 13;
 pub const HL_RUNTIME_IO_ERROR: i32 = 14;
+pub const HL_RUNTIME_PERMISSION_DENIED: i32 = 15;
+pub const HL_RUNTIME_INVALID_PATH: i32 = 16;
 
 /// C-compatible scalar. Number payloads are IEEE-754 f64 bits; Bool is 0 or 1.
 /// Reserved flags must be zero.
@@ -394,6 +396,89 @@ pub extern "C" fn hl_cranelift_io_read_line(
     let stdin = std::io::stdin();
     let mut input = stdin.lock();
     io_read_line_with_reader(context, &mut input, out_value)
+}
+
+fn fs_error_status(error: &crate::stdlib_fs::FsError) -> i32 {
+    match error {
+        crate::stdlib_fs::FsError::Disabled(_) => HL_RUNTIME_PERMISSION_DENIED,
+        crate::stdlib_fs::FsError::InvalidPath(_) => HL_RUNTIME_INVALID_PATH,
+        crate::stdlib_fs::FsError::TooLarge(_) => HL_RUNTIME_RESOURCE_LIMIT,
+        crate::stdlib_fs::FsError::InvalidUtf8(_) => HL_RUNTIME_INVALID_UTF8,
+        crate::stdlib_fs::FsError::Open { .. } |
+        crate::stdlib_fs::FsError::Read { .. } |
+        crate::stdlib_fs::FsError::Create { .. } |
+        crate::stdlib_fs::FsError::Write { .. } => HL_RUNTIME_IO_ERROR,
+    }
+}
+
+fn fs_record_error(context: &mut HlCraneliftContext, error: crate::stdlib_fs::FsError) -> i32 {
+    let status = fs_error_status(&error);
+    let message = error.to_string();
+    context.set_error(status, message.as_bytes());
+    status
+}
+
+fn runtime_string<'a>(context: &'a HlCraneliftContext, value: &HlCraneliftValue) -> Result<&'a str, i32> {
+    let bytes = string_bytes(context, value)?;
+    core::str::from_utf8(bytes).map_err(|_| HL_RUNTIME_INVALID_UTF8)
+}
+
+/// Read a UTF-8 file using the same permission, path and size contract as the
+/// interpreter. Filesystem access remains disabled unless HACKLANG_ALLOW_FS=1.
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_fs_read(
+    context: *mut HlCraneliftContext,
+    path_value: *const HlCraneliftValue,
+    out_value: *mut HlCraneliftValue,
+) -> i32 {
+    if context.is_null() || path_value.is_null() || out_value.is_null() { return HL_RUNTIME_NULL_POINTER; }
+    let context = unsafe { &mut *context };
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
+    let path_value = unsafe { *path_value };
+    let path = match runtime_string(context, &path_value) {
+        Ok(path) => path.to_string(),
+        Err(status) => return status,
+    };
+    let content = match crate::stdlib_fs::read_file(&path) {
+        Ok(content) => content,
+        Err(error) => return fs_record_error(context, error),
+    };
+    let context_ptr = context as *mut HlCraneliftContext;
+    let bytes = content.as_bytes();
+    let mut value = HlCraneliftValue::boolean(false);
+    let status = hl_cranelift_string_new(context_ptr, bytes.as_ptr(), bytes.len(), &mut value);
+    if status == HL_RUNTIME_OK { unsafe { out_value.write(value); } }
+    status
+}
+
+/// Create a file exclusively. Existing files are never overwritten.
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_fs_write(
+    context: *mut HlCraneliftContext,
+    path_value: *const HlCraneliftValue,
+    content_value: *const HlCraneliftValue,
+    out_value: *mut HlCraneliftValue,
+) -> i32 {
+    if context.is_null() || path_value.is_null() || content_value.is_null() || out_value.is_null() {
+        return HL_RUNTIME_NULL_POINTER;
+    }
+    let context = unsafe { &mut *context };
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
+    let path_value = unsafe { *path_value };
+    let content_value = unsafe { *content_value };
+    let path = match runtime_string(context, &path_value) {
+        Ok(path) => path.to_string(),
+        Err(status) => return status,
+    };
+    let content = match runtime_string(context, &content_value) {
+        Ok(content) => content.to_string(),
+        Err(status) => return status,
+    };
+    if let Err(error) = crate::stdlib_fs::write_file_exclusive(&path, &content) {
+        return fs_record_error(context, error);
+    }
+    unsafe { out_value.write(HlCraneliftValue::boolean(true)); }
+    HL_RUNTIME_OK
 }
 
 /// Maximum accumulated output per execution context (1 MiB).

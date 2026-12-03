@@ -82,6 +82,43 @@ mod tests {
         module.define_function(entry, &mut context).map_err(|error| error.to_string())?;
         module.clear_context(&mut context);
 
+        let mut array_len_signature = module.make_signature();
+        array_len_signature.params.push(AbiParam::new(pointer));
+        array_len_signature.params.push(AbiParam::new(pointer));
+        array_len_signature.params.push(AbiParam::new(pointer));
+        array_len_signature.returns.push(AbiParam::new(types::I32));
+        let array_len_helper = module.declare_function(
+            "hl_cranelift_array_len",
+            Linkage::Import,
+            &array_len_signature,
+        ).map_err(|error| error.to_string())?;
+        let array_len_entry = module.declare_function(
+            "hl_array_len",
+            Linkage::Export,
+            &array_len_signature,
+        ).map_err(|error| error.to_string())?;
+
+        let frontend_config = module.target_config();
+        let mut array_len_context = module.make_context();
+        array_len_context.func.signature = array_len_signature;
+        let mut array_len_builder_context = FunctionBuilderContext::new();
+        {
+            let mut builder = FunctionBuilder::new(&mut array_len_context.func, &mut array_len_builder_context);
+            let block = builder.create_block();
+            builder.append_block_params_for_function_params(block);
+            builder.switch_to_block(block);
+            builder.seal_block(block);
+            let arguments = builder.block_params(block).to_vec();
+            let local_helper = module.declare_func_in_func(array_len_helper, builder.func);
+            let call = builder.ins().call(local_helper, &arguments);
+            let status = builder.inst_results(call)[0];
+            builder.ins().return_(&[status]);
+            builder.finalize(frontend_config);
+        }
+        module.define_function(array_len_entry, &mut array_len_context)
+            .map_err(|error| error.to_string())?;
+        module.clear_context(&mut array_len_context);
+
         let frontend_config = module.target_config();
         let mut step_context = module.make_context();
         step_context.func.signature = step_signature;
@@ -165,6 +202,26 @@ mod tests {
         let status = unsafe { entry(&left, &right, &mut output) };
         assert_eq!(status, 0);
         assert_eq!(output.as_number(), Some(13.0));
+
+        let array_len_symbol = CString::new("hl_array_len").unwrap();
+        let array_len_address = unsafe { dlsym(handle, array_len_symbol.as_ptr()) };
+        assert!(!array_len_address.is_null(), "generated hl_array_len symbol missing");
+        let array_len: unsafe extern "C" fn(
+            *mut HlCraneliftContext,
+            *const HlCraneliftValue,
+            *mut usize,
+        ) -> i32 = unsafe { std::mem::transmute(array_len_address) };
+        let array_items = [HlCraneliftValue::number(3.0), HlCraneliftValue::number(5.0)];
+        let mut array_value = HlCraneliftValue::boolean(false);
+        assert_eq!(
+            crate::cranelift_runtime_value::hl_cranelift_array_new(
+                runtime_context, array_items.as_ptr(), array_items.len(), &mut array_value
+            ),
+            0
+        );
+        let mut array_length = 0usize;
+        assert_eq!(unsafe { array_len(runtime_context, &array_value, &mut array_length) }, 0);
+        assert_eq!(array_length, 2);
 
         let step_symbol = CString::new("hl_consume_step").unwrap();
         let step_address = unsafe { dlsym(handle, step_symbol.as_ptr()) };

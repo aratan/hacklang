@@ -512,11 +512,11 @@ fn lower_index_assignment(
         .ok_or_else(|| format!("Binding agregado no inicializado: {}", binding.0))?;
     let index = lower_expression_with_calls(
         builder, runtime_context, &indices[0], values, bindings, returns, parameter_types, function_refs,
-        arities, cell_ptrs, function_captures, parameter_types, Some(helpers), pointer_type
+        arities, cell_ptrs, function_captures, Some(helpers), pointer_type
     )?;
     let value = lower_expression_with_calls(
         builder, runtime_context, value_expression, values, bindings, returns, parameter_types, function_refs,
-        arities, cell_ptrs, function_captures, parameter_types, Some(helpers), pointer_type
+        arities, cell_ptrs, function_captures, Some(helpers), pointer_type
     )?;
 
     let helper = match aggregate.ty {

@@ -984,8 +984,10 @@ fn record_statement_parameter_constraints(
         match &statement.kind {
             StmtKind::Let { binding, value } | StmtKind::Assign { binding, value } => {
                 record_call_parameter_constraints(value, values, bindings, returns, constraints)?;
-                if let Some(ty) = infer_expression_type(value, values, bindings, returns)? {
-                    values.insert(*binding, ty);
+                if !matches!(value.kind, ExprKind::Closure(_)) {
+                    if let Some(ty) = infer_expression_type(value, values, bindings, returns)? {
+                        values.insert(*binding, ty);
+                    }
                 }
             }
             StmtKind::IndexAssign { indices, value, .. } => {
@@ -1049,8 +1051,10 @@ fn infer_function_parameter_types(
         for (function, slots) in constraints {
             let target = inferred.get_mut(&function)
                 .ok_or_else(|| format!("FunctionId desconocido al inferir parámetros: {}", function.0))?;
+            // Preserve the established call-lowering arity diagnostic; a malformed
+            // call must not abort parameter inference before the normal validator.
             if target.len() != slots.len() {
-                return Err(format!("Aridad incoherente para FunctionId {}", function.0));
+                continue;
             }
             for (index, found) in slots.into_iter().enumerate() {
                 if let Some(found) = found {

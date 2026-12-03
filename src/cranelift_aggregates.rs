@@ -9,6 +9,7 @@
 use std::path::Path;
 
 use crate::hir::{ExprKind, Expression};
+use crate::cranelift_typed::{lower_expression, ValueType, Values};
 use cranelift_codegen::ir::{
     types, AbiParam, BlockArg, InstBuilder, MemFlagsData, StackSlotData, StackSlotKind,
 };
@@ -301,13 +302,14 @@ pub fn emit_array_index_object(expression: &Expression, output: &Path) -> Result
         return Err("La indexación Cranelift inicial requiere un Array literal".into());
     };
     let literals = items.iter().map(scalar_literal).collect::<Result<Vec<_>, _>>()?;
-    let ExprKind::Number(index_value) = &index.kind else {
-        return Err("El índice Cranelift inicial debe ser un literal number".into());
-    };
-    if !index_value.is_finite() || *index_value < 0.0 || index_value.fract() != 0.0
-        || *index_value >= (usize::MAX as f64)
-    {
-        return Err("El índice debe ser un entero no negativo representable".into());
+    // Preserve the early diagnostic for invalid literal indices, while
+    // allowing computed numeric expressions to be checked by the runtime.
+    if let ExprKind::Number(index_value) = &index.kind {
+        if !index_value.is_finite() || *index_value < 0.0 || index_value.fract() != 0.0
+            || *index_value >= (usize::MAX as f64)
+        {
+            return Err("El índice debe ser un entero no negativo representable".into());
+        }
     }
 
     let mut flag_builder = settings::builder();
@@ -399,9 +401,17 @@ pub fn emit_array_index_object(expression: &Expression, output: &Path) -> Result
         let status = builder.inst_results(call)[0];
         return_on_error(&mut builder, status);
 
+        let lowered_index = lower_expression(&mut builder, index, &Values::new())?;
+        if lowered_index.ty != ValueType::Number {
+            return Err("El índice Cranelift debe producir number".into());
+        }
         let tag = builder.ins().iconst(types::I32, 1);
         let flags = builder.ins().iconst(types::I32, 0);
-        let index_bits = builder.ins().iconst(types::I64, index_value.to_bits() as i64);
+        let index_bits = builder.ins().bitcast(
+            types::I64,
+            MemFlagsData::new(),
+            lowered_index.value,
+        );
         builder.ins().store(MemFlagsData::new(), tag, index_pointer, 0);
         builder.ins().store(MemFlagsData::new(), flags, index_pointer, 4);
         builder.ins().store(MemFlagsData::new(), index_bits, index_pointer, 8);
@@ -532,6 +542,42 @@ mod tests {
         #[cfg(target_os = "linux")]
         assert!(bytes.starts_with(b"\x7fELF"));
         std::fs::remove_file(path).expect("remove array-index object");
+    }
+
+    #[test]
+    fn emits_array_index_object_with_computed_numeric_index() {
+        let expression = Expression {
+            id: ExprId(5),
+            kind: ExprKind::Index {
+                target: Box::new(Expression {
+                    id: ExprId(1),
+                    kind: ExprKind::Array(vec![
+                        Expression { id: ExprId(0), kind: ExprKind::Number(10.0) },
+                        Expression { id: ExprId(2), kind: ExprKind::Number(20.0) },
+                        Expression { id: ExprId(3), kind: ExprKind::Number(30.0) },
+                    ]),
+                }),
+                index: Box::new(Expression {
+                    id: ExprId(4),
+                    kind: ExprKind::Binary {
+                        op: crate::hir::BinaryOp::Sub,
+                        left: Box::new(Expression { id: ExprId(6), kind: ExprKind::Number(2.0) }),
+                        right: Box::new(Expression { id: ExprId(7), kind: ExprKind::Number(1.0) }),
+                    },
+                }),
+            },
+        };
+        let path = std::env::temp_dir().join(format!(
+            "hacklang-cranelift-array-index-computed-{}.o", std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        emit_array_index_object(&expression, &path)
+            .expect("emit array-index object with computed numeric index");
+        let bytes = std::fs::read(&path).expect("read computed-index object");
+        assert!(!bytes.is_empty());
+        #[cfg(target_os = "linux")]
+        assert!(bytes.starts_with(b"\\x7fELF"));
+        std::fs::remove_file(path).expect("remove computed-index object");
     }
 
     #[test]

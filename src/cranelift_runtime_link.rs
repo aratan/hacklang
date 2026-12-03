@@ -779,7 +779,7 @@ mod tests {
         assert_eq!(array_return_actual, array_return_expected,
             "array returns must use an out-slot and preserve value-copy mutation semantics");
 
-        let map_return_source = "let make = |n| (let result = @(\\\"x\\\": 10); return result;); let caller = |n| (let copy = make(n); copy[\\\"x\\\"] = 99; return copy[\\\"x\\\"] + len(copy) + n;); let expected = caller(1);";
+        let map_return_source = "let make = |n| (let result = @(\"x\": 10); return result;); let caller = |n| (let copy = make(n); copy[\"x\"] = 99; return copy[\"x\"] + len(copy) + n;); let expected = caller(1);";
         let map_return_expected = interpret_number(map_return_source, "expected");
         let (map_return_actual, map_return_error) = run_generated_function(
             map_return_source, 1, 1.0, &runtime_dir, &stem, "map-return"
@@ -788,7 +788,7 @@ mod tests {
         assert_eq!(map_return_actual, map_return_expected,
             "map returns must use an out-slot and preserve copy isolation");
 
-        let string_return_source = "let make = |n| (let result = \\\"aé\\\"; return result;); let caller = |n| len(make(n)) + n; let expected = caller(1);";
+        let string_return_source = "let make = |n| (let result = \"aé\"; return result;); let caller = |n| len(make(n)) + n; let expected = caller(1);";
         let string_return_expected = interpret_number(string_return_source, "expected");
         let (string_return_actual, string_return_error) = run_generated_function(
             string_return_source, 1, 1.0, &runtime_dir, &stem, "string-return"

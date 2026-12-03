@@ -423,9 +423,16 @@ fn run() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    if diagnostics.is_empty() {
-        println!("Análisis estático: sin incompatibilidades detectadas.");
-    } else {
+    if command != Command::CraneliftRun {
+        if diagnostics.is_empty() {
+            println!("Análisis estático: sin incompatibilidades detectadas.");
+        } else {
+            eprintln!("Análisis estático: {} aviso(s):", diagnostics.len());
+            for diagnostic in &diagnostics {
+                eprintln!("  - {diagnostic}");
+            }
+        }
+    } else if !diagnostics.is_empty() {
         eprintln!("Análisis estático: {} aviso(s):", diagnostics.len());
         for diagnostic in &diagnostics {
             eprintln!("  - {diagnostic}");

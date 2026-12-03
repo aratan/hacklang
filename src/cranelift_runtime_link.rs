@@ -608,7 +608,7 @@ mod tests {
         std::fs::remove_file(&string_shared).expect("remove linked string function object");
 
         // Ordered maps preserve duplicate keys and first-match lookup semantics.
-        let map_source = "let inspect = |n| (let original = @(\\\"dup\\\": 10, \\\"dup\\\": 20); let copy = original; return copy[\\\"dup\\\"] + len(original) + n;); let caller = |n| inspect(n) + 1;";
+        let map_source = "let inspect = |n| (let original = @(\"dup\": 10, \"dup\": 20); let copy = original; return copy[\"dup\"] + len(original) + n;); let caller = |n| inspect(n) + 1;";
         let map_object = std::env::temp_dir().join(format!("{stem}-map.o"));
         let map_shared = std::env::temp_dir().join(format!("{stem}-map.so"));
         let map_program = emit(map_source, &map_object);
@@ -639,7 +639,7 @@ mod tests {
         std::fs::remove_file(&map_shared).expect("remove linked map function object");
 
         // A missing map key records its status through the same sticky context.
-        let missing_map_source = "let inspect = |n| (let values = @(\\\"present\\\": 10); return values[\\\"missing\\\"];);";
+        let missing_map_source = "let inspect = |n| (let values = @(\"present\": 10); return values[\"missing\"];);";
         let missing_map_object = std::env::temp_dir().join(format!("{stem}-map-missing.o"));
         let missing_map_shared = std::env::temp_dir().join(format!("{stem}-map-missing.so"));
         let missing_map_program = emit(missing_map_source, &missing_map_object);

@@ -834,6 +834,11 @@ fn lower_expression_with_calls(
     pointer_type: cranelift_codegen::ir::Type,
 ) -> Result<TypedValue, String> {
     match &expression.kind {
+        ExprKind::Read(binding) if values.get(binding).is_some_and(|value| matches!(value.ty, ValueType::MapNumber | ValueType::MapBool | ValueType::MapString)) => {
+            let value = values[binding];
+            let helpers = runtime_helpers.ok_or_else(|| "Runtime Cranelift de mapas no declarado".to_string())?;
+            Ok(clone_map_value(builder, runtime_context, value.value, value.ty, helpers, pointer_type))
+        }
         ExprKind::Read(binding) if values.get(binding).is_some_and(|value| value.ty == ValueType::String) => {
             Ok(values[binding])
         }
@@ -845,6 +850,10 @@ fn lower_expression_with_calls(
         ExprKind::Array(items) => {
             let helpers = runtime_helpers.ok_or_else(|| "Runtime Cranelift de arrays no declarado".to_string())?;
             lower_array_literal(builder, runtime_context, items, helpers, pointer_type)
+        },
+        ExprKind::Map(entries) => {
+            let helpers = runtime_helpers.ok_or_else(|| "Runtime Cranelift de mapas no declarado".to_string())?;
+            lower_map_literal(builder, runtime_context, entries, helpers, pointer_type)
         },
         ExprKind::String(value) => {
             let helpers = runtime_helpers.ok_or_else(|| "Runtime Cranelift de strings no declarado".to_string())?;
@@ -860,7 +869,8 @@ fn lower_expression_with_calls(
             match array.ty {
                 ValueType::String => lower_string_length(builder, runtime_context, array, helpers, pointer_type),
                 ValueType::ArrayNumber | ValueType::ArrayBool => lower_array_length(builder, runtime_context, array, helpers, pointer_type),
-                _ => Err("len() requiere un array o string local".into()),
+                ValueType::MapNumber | ValueType::MapBool | ValueType::MapString => lower_map_length(builder, runtime_context, array, helpers, pointer_type),
+                _ => Err("len() requiere un array, string o mapa local".into()),
             }
         }
         ExprKind::Index { target, index } => {
@@ -874,7 +884,8 @@ fn lower_expression_with_calls(
             match array.ty {
                 ValueType::String => lower_string_index(builder, runtime_context, array, index, helpers, pointer_type),
                 ValueType::ArrayNumber | ValueType::ArrayBool => lower_array_index(builder, runtime_context, array, index, helpers, pointer_type),
-                _ => Err("La indexación requiere un array o string local".into()),
+                ValueType::MapNumber | ValueType::MapBool | ValueType::MapString => lower_map_index(builder, runtime_context, array, index, helpers, pointer_type),
+                _ => Err("La indexación requiere un array, string o mapa local".into()),
             }
         }
         ExprKind::Read(binding) if cell_ptrs.contains_key(binding) => {

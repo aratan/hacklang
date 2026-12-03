@@ -657,22 +657,44 @@ fn infer_expression_type(
         ExprKind::Length(target) => {
             let target_type = infer_expression_type(target, values, bindings, returns)?;
             if !matches!(target_type, Some(ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String | ValueType::MapNumber | ValueType::MapBool | ValueType::MapString)) {
-                return Err("len() en funciones Cranelift requiere un array o string local".into());
+                return Err("len() en funciones Cranelift requiere un array, string o mapa local".into());
             }
             Some(ValueType::Number)
         }
         ExprKind::Index { target, index } => {
             let target_type = infer_expression_type(target, values, bindings, returns)?;
-            if infer_expression_type(index, values, bindings, returns)? != Some(ValueType::Number) {
-                return Err("El índice de array Cranelift debe ser number".into());
-            }
+            let index_type = infer_expression_type(index, values, bindings, returns)?;
             match target_type {
-                Some(ValueType::ArrayNumber) => Some(ValueType::Number),
-                Some(ValueType::ArrayBool) => Some(ValueType::Bool),
-                Some(ValueType::String) => Some(ValueType::String),
-                Some(ValueType::MapNumber) => Some(ValueType::Number),
-                Some(ValueType::MapBool) => Some(ValueType::Bool),
-                Some(ValueType::MapString) => Some(ValueType::String),
+                Some(ValueType::ArrayNumber) => {
+                    if index_type != Some(ValueType::Number) { return Err("El índice de array Cranelift debe ser number".into()); }
+                    Some(ValueType::Number)
+                }
+                Some(ValueType::ArrayBool) => {
+                    if index_type != Some(ValueType::Number) { return Err("El índice de array Cranelift debe ser number".into()); }
+                    Some(ValueType::Bool)
+                }
+                Some(ValueType::String) => {
+                    if index_type != Some(ValueType::Number) { return Err("El índice de string Cranelift debe ser number".into()); }
+                    Some(ValueType::String)
+                }
+                Some(ValueType::MapNumber) => {
+                    if !matches!(index_type, Some(ValueType::Number | ValueType::Bool | ValueType::String)) {
+                        return Err("La clave de mapa Cranelift debe ser number/bool/string".into());
+                    }
+                    Some(ValueType::Number)
+                }
+                Some(ValueType::MapBool) => {
+                    if !matches!(index_type, Some(ValueType::Number | ValueType::Bool | ValueType::String)) {
+                        return Err("La clave de mapa Cranelift debe ser number/bool/string".into());
+                    }
+                    Some(ValueType::Bool)
+                }
+                Some(ValueType::MapString) => {
+                    if !matches!(index_type, Some(ValueType::Number | ValueType::Bool | ValueType::String)) {
+                        return Err("La clave de mapa Cranelift debe ser number/bool/string".into());
+                    }
+                    Some(ValueType::String)
+                }
                 _ => return Err("La indexación requiere un array, string o mapa local".into()),
             }
         }

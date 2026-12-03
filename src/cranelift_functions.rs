@@ -36,6 +36,7 @@ struct RuntimeFunctionRefs {
     map_get: cranelift_codegen::ir::FuncRef,
     map_set: cranelift_codegen::ir::FuncRef,
     record_error: cranelift_codegen::ir::FuncRef,
+    print: cranelift_codegen::ir::FuncRef,
 }
 
 fn record_runtime_status(
@@ -46,6 +47,39 @@ fn record_runtime_status(
 ) {
     // The context keeps the first failure. Calling this on success is harmless.
     builder.ins().call(helpers.record_error, &[runtime_context, status]);
+}
+
+fn lower_print_value(
+    builder: &mut FunctionBuilder<'_>,
+    runtime_context: cranelift_codegen::ir::Value,
+    value: TypedValue,
+    helpers: &RuntimeFunctionRefs,
+    pointer_type: cranelift_codegen::ir::Type,
+) -> Result<(), String> {
+    let value_pointer = match value.ty {
+        ValueType::Number | ValueType::Bool => {
+            let slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+            let pointer = builder.ins().stack_addr(pointer_type, slot, 0);
+            let tag = match value.ty { ValueType::Number => 1, ValueType::Bool => 2, _ => unreachable!() };
+            let tag_value = builder.ins().iconst(types::I32, tag);
+            let flags = builder.ins().iconst(types::I32, 0);
+            let payload = match value.ty {
+                ValueType::Number => builder.ins().bitcast(types::I64, MemFlagsData::new(), value.value),
+                ValueType::Bool => builder.ins().uextend(types::I64, value.value),
+                _ => unreachable!(),
+            };
+            builder.ins().store(MemFlagsData::new(), tag_value, pointer, 0);
+            builder.ins().store(MemFlagsData::new(), flags, pointer, 4);
+            builder.ins().store(MemFlagsData::new(), payload, pointer, 8);
+            pointer
+        }
+        ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String |
+        ValueType::MapNumber | ValueType::MapBool | ValueType::MapString => value.value,
+    };
+    let call = builder.ins().call(helpers.print, &[runtime_context, value_pointer]);
+    let status = builder.inst_results(call)[0];
+    record_runtime_status(builder, runtime_context, status, helpers);
+    Ok(())
 }
 
 fn lower_array_literal(
@@ -619,6 +653,17 @@ fn expression_uses_array_runtime(expression: &Expression) -> bool {
             args.iter().any(expression_uses_array_runtime),
         _ => false,
     }
+}
+
+fn statements_use_print_runtime(statements: &[Statement]) -> bool {
+    statements.iter().any(|statement| match &statement.kind {
+        StmtKind::Print(_) => true,
+        StmtKind::Block { statements, .. } => statements_use_print_runtime(statements),
+        StmtKind::If { then_body, else_body, .. } =>
+            statements_use_print_runtime(then_body) || statements_use_print_runtime(else_body),
+        StmtKind::While { body, .. } => statements_use_print_runtime(body),
+        _ => false,
+    })
 }
 
 fn statements_use_array_runtime(statements: &[Statement]) -> bool {
@@ -1441,9 +1486,11 @@ pub fn emit_function_object(
     // The exported module entrypoint lowers top-level statements too; include
     // them when deciding whether the shared aggregate runtime imports are needed.
     let uses_array_runtime = statements_use_array_runtime(&program.statements)
+        || statements_use_print_runtime(&program.statements)
         || program.functions.iter().any(|function|
         function.body.expression.as_ref().is_some_and(expression_uses_array_runtime)
             || statements_use_array_runtime(&function.body.statements)
+            || statements_use_print_runtime(&function.body.statements)
             || parameter_types[&function.id].iter().any(|ty| matches!(ty,
                 ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String |
                 ValueType::MapNumber | ValueType::MapBool | ValueType::MapString
@@ -1521,9 +1568,13 @@ pub fn emit_function_object(
         record_error_signature.returns.push(AbiParam::new(types::I32));
         let record_error_id = module.declare_function("hl_cranelift_context_record_error", Linkage::Import, &record_error_signature)
             .map_err(|error| error.to_string())?;
-    
-    
-        Some((array_new_id, array_clone_id, array_len_id, array_get_id, array_set_id, string_new_id, string_len_id, string_index_id, map_new_id, map_clone_id, map_len_id, map_get_id, map_set_id, record_error_id))
+        let mut print_signature = module.make_signature();
+        print_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(pointer_type)]);
+        print_signature.returns.push(AbiParam::new(types::I32));
+        let print_id = module.declare_function("hl_cranelift_print", Linkage::Import, &print_signature)
+            .map_err(|error| error.to_string())?;
+
+        Some((array_new_id, array_clone_id, array_len_id, array_get_id, array_set_id, string_new_id, string_len_id, string_index_id, map_new_id, map_clone_id, map_len_id, map_get_id, map_set_id, record_error_id, print_id))
     } else {
         None
     };
@@ -1571,7 +1622,7 @@ pub fn emit_function_object(
             let local_function_refs: HashMap<_, _> = function_refs.iter()
                 .map(|(id, function_ref)| (*id, module.declare_func_in_func(*function_ref, builder.func)))
                 .collect();
-            let runtime_helpers = runtime_helper_ids.map(|(array_new_id, array_clone_id, array_len_id, array_get_id, array_set_id, string_new_id, string_len_id, string_index_id, map_new_id, map_clone_id, map_len_id, map_get_id, map_set_id, record_error_id)| RuntimeFunctionRefs {
+            let runtime_helpers = runtime_helper_ids.map(|(array_new_id, array_clone_id, array_len_id, array_get_id, array_set_id, string_new_id, string_len_id, string_index_id, map_new_id, map_clone_id, map_len_id, map_get_id, map_set_id, record_error_id, print_id)| RuntimeFunctionRefs {
                 array_new: module.declare_func_in_func(array_new_id, builder.func),
                 array_clone: module.declare_func_in_func(array_clone_id, builder.func),
                 array_len: module.declare_func_in_func(array_len_id, builder.func),
@@ -1586,6 +1637,7 @@ pub fn emit_function_object(
                 map_get: module.declare_func_in_func(map_get_id, builder.func),
                 map_set: module.declare_func_in_func(map_set_id, builder.func),
                 record_error: module.declare_func_in_func(record_error_id, builder.func),
+                print: module.declare_func_in_func(print_id, builder.func),
             });
             let activation = &memory.function_activations[&function.id];
             let parameters = builder.block_params(entry).to_vec();
@@ -1721,7 +1773,12 @@ pub fn emit_function_object(
                     };
                     let reachable = lower_statements_with(
                         &mut builder, &function.body.statements, &mut values, &mut loops,
-                        &mut lower_expr, &mut write_binding, &mut write_index, &mut return_value
+                        let mut print_value = |builder: &mut FunctionBuilder<'_>, value: TypedValue| {
+                            let helpers = runtime_helpers.as_ref()
+                                .ok_or_else(|| "Runtime Cranelift de salida no declarado".to_string())?;
+                            lower_print_value(builder, runtime_context, value, helpers, pointer_type)
+                        };
+                        &mut lower_expr, &mut write_binding, &mut write_index, &mut return_value, &mut print_value
                     )?;
                     if reachable {
                         if aggregate_return {
@@ -1766,7 +1823,7 @@ pub fn emit_function_object(
         let local_function_refs: HashMap<_, _> = function_refs.iter()
             .map(|(id, function_ref)| (*id, module.declare_func_in_func(*function_ref, builder.func)))
             .collect();
-        let runtime_helpers = runtime_helper_ids.map(|(array_new_id, array_clone_id, array_len_id, array_get_id, array_set_id, string_new_id, string_len_id, string_index_id, map_new_id, map_clone_id, map_len_id, map_get_id, map_set_id, record_error_id)| RuntimeFunctionRefs {
+        let runtime_helpers = runtime_helper_ids.map(|(array_new_id, array_clone_id, array_len_id, array_get_id, array_set_id, string_new_id, string_len_id, string_index_id, map_new_id, map_clone_id, map_len_id, map_get_id, map_set_id, record_error_id, print_id)| RuntimeFunctionRefs {
             array_new: module.declare_func_in_func(array_new_id, builder.func),
             array_clone: module.declare_func_in_func(array_clone_id, builder.func),
             array_len: module.declare_func_in_func(array_len_id, builder.func),
@@ -1781,6 +1838,7 @@ pub fn emit_function_object(
             map_get: module.declare_func_in_func(map_get_id, builder.func),
             map_set: module.declare_func_in_func(map_set_id, builder.func),
             record_error: module.declare_func_in_func(record_error_id, builder.func),
+                print: module.declare_func_in_func(print_id, builder.func),
         });
         let mut values = Values::new();
         let mut cell_ptrs = HashMap::new();
@@ -1856,7 +1914,12 @@ pub fn emit_function_object(
         };
         let reachable = lower_statements_with(
             &mut builder, &program.statements, &mut values, &mut loops,
-            &mut lower_expr, &mut write_binding, &mut write_index, &mut return_value
+            &mut lower_expr, &mut write_binding, &mut write_index, &mut return_value,
+            &mut |builder: &mut FunctionBuilder<'_>, value: TypedValue| {
+                let helpers = runtime_helpers.as_ref()
+                    .ok_or_else(|| "Runtime Cranelift de salida no declarado".to_string())?;
+                lower_print_value(builder, runtime_context, value, helpers, pointer_type)
+            }
         )?;
         if reachable {
             let zero = builder.ins().f64const(0.0);

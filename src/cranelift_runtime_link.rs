@@ -523,7 +523,7 @@ mod tests {
         let stem = format!("hacklang-cranelift-function-arrays-{}", std::process::id());
 
         // The second binding exercises the runtime's deep-copy array helper.
-        let source = "let inspect = |n| (let values = [10, 20, 30]; let copied = values; return copied[2 - 1] + len(values) + n;); let caller = |n| inspect(n) + 1;";
+        let source = "let inspect = |n| (let values = [10, 20, 30]; let copied = values; copied[2 - 1] = 99; return values[2 - 1] + copied[2 - 1] + len(values) + n;); let caller = |n| inspect(n) + 1;";
         let object = std::env::temp_dir().join(format!("{stem}.o"));
         let shared = std::env::temp_dir().join(format!("{stem}.so"));
         let program = emit(source, &object);
@@ -540,8 +540,8 @@ mod tests {
             unsafe { std::mem::transmute(address) };
         let mut context = core::ptr::null_mut();
         assert_eq!(hl_cranelift_context_create(1000, 16384, &mut context), 0);
-        assert_eq!(function(context, 1.0), 25.0, "the caller must forward the same runtime context");
-        assert_eq!(function(context, 5.0), 29.0, "each invocation must have an independent activation");
+        assert_eq!(function(context, 1.0), 124.0, "array_set must mutate the copied array and the caller must forward the context");
+        assert_eq!(function(context, 5.0), 128.0, "each invocation must have an independent activation");
         let mut message = [0u8; 128];
         let mut message_length = 0usize;
         let mut error_code = -1i32;
@@ -608,7 +608,7 @@ mod tests {
         std::fs::remove_file(&string_shared).expect("remove linked string function object");
 
         // Ordered maps preserve duplicate keys and first-match lookup semantics.
-        let map_source = "let inspect = |n| (let original = @(\"dup\": 10, \"dup\": 20); let copy = original; return copy[\"dup\"] + len(original) + n;); let caller = |n| inspect(n) + 1;";
+        let map_source = "let inspect = |n| (let original = @(\"dup\": 10, \"dup\": 20); let copy = original; copy[\"dup\"] = 99; return original[\"dup\"] + copy[\"dup\"] + len(original) + n;); let caller = |n| inspect(n) + 1;";
         let map_object = std::env::temp_dir().join(format!("{stem}-map.o"));
         let map_shared = std::env::temp_dir().join(format!("{stem}-map.so"));
         let map_program = emit(map_source, &map_object);
@@ -624,9 +624,9 @@ mod tests {
             unsafe { std::mem::transmute(map_address) };
         let mut map_context = core::ptr::null_mut();
         assert_eq!(hl_cranelift_context_create(1000, 16384, &mut map_context), 0);
-        assert_eq!(map_function(map_context, 1.0), 14.0,
+        assert_eq!(map_function(map_context, 1.0), 113.0,
             "map lookup must return the first duplicate key and preserve map length");
-        assert_eq!(map_function(map_context, 5.0), 18.0);
+        assert_eq!(map_function(map_context, 5.0), 117.0);
         let mut map_message = [0u8; 128];
         let mut map_message_length = 0usize;
         let mut map_error_code = -1i32;

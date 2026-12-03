@@ -1629,14 +1629,14 @@ pub fn emit_function_object(
             let result = match &function.body.expression {
                 Some(expression) => Some(lower_expression_with_calls(
                     &mut builder, runtime_context, expression, &values, &bindings, &returns, &parameter_types, &local_function_refs,
-                    &arities, &cell_ptrs, &function_captures, &parameter_types, runtime_helpers.as_ref(), pointer_type
+                    &arities, &cell_ptrs, &function_captures, runtime_helpers.as_ref(), pointer_type
                 )?),
                 None => {
                     let mut loops: Vec<LoopBlocks> = Vec::new();
                     let mut lower_expr = |builder: &mut FunctionBuilder<'_>, expression: &Expression, values: &Values| {
                         lower_expression_with_calls(
                             builder, runtime_context, expression, values, &bindings, &returns, &parameter_types, &local_function_refs,
-                            &arities, &cell_ptrs, &function_captures, &parameter_types, runtime_helpers.as_ref(), pointer_type
+                            &arities, &cell_ptrs, &function_captures, runtime_helpers.as_ref(), pointer_type
                         )
                     };
                     let mut write_binding = |builder: &mut FunctionBuilder<'_>, binding: BindingId, lowered: TypedValue, values: &mut Values| {

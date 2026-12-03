@@ -827,6 +827,23 @@ mod tests {
         assert_eq!(string_parameter_actual, string_parameter_expected,
             "string parameters must preserve immutable UTF-8 handles");
 
+
+        let array_parameter_copy_source = "let mutate = |items| (items[0] = 99; return items[0];); let caller = |n| (let original = [10, 20]; let changed = mutate(original); return original[0] + changed;);";
+        let (array_parameter_copy_actual, array_parameter_copy_error) = run_generated_function(
+            array_parameter_copy_source, 1, 1.0, &runtime_dir, &stem, "array-parameter-copy"
+        );
+        assert_eq!(array_parameter_copy_error, 0);
+        assert_eq!(array_parameter_copy_actual, 109.0,
+            "mutating an array parameter must not mutate the caller's value");
+
+        let map_parameter_copy_source = r#"let mutate = |items| (items["x"] = 99; return items["x"];); let caller = |n| (let original = @("x": 10); let changed = mutate(original); return original["x"] + changed;);"#;
+        let (map_parameter_copy_actual, map_parameter_copy_error) = run_generated_function(
+            map_parameter_copy_source, 1, 1.0, &runtime_dir, &stem, "map-parameter-copy"
+        );
+        assert_eq!(map_parameter_copy_error, 0);
+        assert_eq!(map_parameter_copy_actual, 109.0,
+            "mutating a map parameter must not mutate the caller's value");
+
         // A runtime index failure is recorded in the same context and remains
         // observable even though the current function ABI returns a scalar.
         let failing_source = "let inspect = |n| (let values = [10, 20]; return values[n];);";

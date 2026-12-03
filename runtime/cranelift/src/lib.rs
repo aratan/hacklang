@@ -40,6 +40,22 @@ mod runtime_contract_tests {
         assert_eq!(hl_cranelift_map_get(context, &map, &key, &mut first_match), HL_RUNTIME_OK);
         assert_eq!(first_match.as_number(), Some(9.0));
 
+        let expected_entries = [
+            HlCraneliftMapEntry { key, value: HlCraneliftValue::number(9.0) },
+            HlCraneliftMapEntry { key, value: HlCraneliftValue::number(2.0) },
+        ];
+        let mut expected = HlCraneliftValue::boolean(false);
+        assert_eq!(
+            hl_cranelift_map_new(context, expected_entries.as_ptr(), expected_entries.len(), &mut expected),
+            HL_RUNTIME_OK
+        );
+        let mut matches_expected = 0u8;
+        assert_eq!(
+            hl_cranelift_value_equal_context(context, &map, &expected, &mut matches_expected),
+            HL_RUNTIME_OK
+        );
+        assert_eq!(matches_expected, 1, "the second duplicate entry must remain unchanged");
+
         assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
     }
 

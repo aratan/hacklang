@@ -844,6 +844,32 @@ mod tests {
         assert_eq!(map_parameter_copy_actual, 109.0,
             "mutating a map parameter must not mutate the caller's value");
 
+        // Aggregate values can cross multiple direct calls and return through
+        // another function without losing their inferred type or copy semantics.
+        let array_forward_source = "let make = |n| [10, 20]; let forward = |items| items; let consume = |items| (return len(items) + items[1];); let caller = |n| (return consume(forward(make(n))) + n;);";
+        let (array_forward_actual, array_forward_error) = run_generated_function(
+            array_forward_source, 1, 1.0, &runtime_dir, &stem, "array-parameter-forward"
+        );
+        assert_eq!(array_forward_error, 0);
+        assert_eq!(array_forward_actual, 23.0,
+            "array types must propagate through parameter forwarding and aggregate returns");
+
+        let map_forward_source = r#"let make = |n| @("x": 10); let forward = |items| items; let consume = |items| (return len(items) + items["x"];); let caller = |n| (return consume(forward(make(n))) + n;);"#;
+        let (map_forward_actual, map_forward_error) = run_generated_function(
+            map_forward_source, 1, 1.0, &runtime_dir, &stem, "map-parameter-forward"
+        );
+        assert_eq!(map_forward_error, 0);
+        assert_eq!(map_forward_actual, 12.0,
+            "map types must propagate through parameter forwarding and aggregate returns");
+
+        let string_forward_source = r#"let make = |n| "aé🙂"; let forward = |text| text; let consume = |text| (return len(text) + len(text[1]);); let caller = |n| (return consume(forward(make(n))) + n;);"#;
+        let (string_forward_actual, string_forward_error) = run_generated_function(
+            string_forward_source, 1, 1.0, &runtime_dir, &stem, "string-parameter-forward"
+        );
+        assert_eq!(string_forward_error, 0);
+        assert_eq!(string_forward_actual, 5.0,
+            "string types must propagate through parameter forwarding and aggregate returns");
+
         // A runtime index failure is recorded in the same context and remains
         // observable even though the current function ABI returns a scalar.
         let failing_source = "let inspect = |n| (let values = [10, 20]; return values[n];);";

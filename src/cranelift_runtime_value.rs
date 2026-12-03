@@ -1,6 +1,7 @@
-//! Stable scalar value ABI for the experimental Cranelift runtime.
-//! Number and Bool only: no managed pointers, allocation, collection, ownership,
-//! or closure handles are represented here.
+//! C-compatible value ABI for the experimental Cranelift runtime.
+//! Number and Bool are immediate scalars; String, Array and Map use context-local
+//! handles owned by `HlCraneliftContext`. This ABI does not define closure handles,
+//! garbage collection, or ownership/escape-analysis semantics.
 
 use core::mem::{align_of, offset_of, size_of};
 

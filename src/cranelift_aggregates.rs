@@ -17,10 +17,10 @@ use cranelift_module::{default_libcall_names, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 
 fn scalar_literal(expression: &Expression) -> Result<(u32, u64), String> {
-    match expression.kind {
+    match &expression.kind {
         ExprKind::Number(value) if value.is_finite() => Ok((1, value.to_bits())),
         ExprKind::Number(_) => Err("NaN e infinito no están soportados en arrays Cranelift".into()),
-        ExprKind::Bool(value) => Ok((2, u64::from(value))),
+        ExprKind::Bool(value) => Ok((2, u64::from(*value))),
         _ => Err("La primera fase de arrays Cranelift admite solo literales number/bool".into()),
     }
 }

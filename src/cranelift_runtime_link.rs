@@ -314,6 +314,86 @@ mod tests {
         assert_eq!(empty_length, 0);
         assert_eq!(hl_cranelift_context_destroy(empty_context), 0);
 
+        // Execute actual HIR array-index lowering through the standalone runtime.
+        let index_expression = crate::hir::Expression {
+            id: crate::hir::ExprId(12),
+            kind: crate::hir::ExprKind::Index {
+                target: Box::new(crate::hir::Expression {
+                    id: crate::hir::ExprId(10),
+                    kind: crate::hir::ExprKind::Array(vec![
+                        crate::hir::Expression { id: crate::hir::ExprId(8), kind: crate::hir::ExprKind::Number(3.0) },
+                        crate::hir::Expression { id: crate::hir::ExprId(9), kind: crate::hir::ExprKind::Bool(true) },
+                    ]),
+                }),
+                index: Box::new(crate::hir::Expression {
+                    id: crate::hir::ExprId(11), kind: crate::hir::ExprKind::Number(1.0),
+                }),
+            },
+        };
+        let index_object = std::env::temp_dir().join(format!("{stem}-index.o"));
+        let index_shared = std::env::temp_dir().join(format!("{stem}-index.so"));
+        crate::cranelift_aggregates::emit_array_index_object(&index_expression, &index_object)
+            .expect("emit array-index HIR object");
+        let index_link = Command::new("ld")
+            .arg("-shared").arg("-o").arg(&index_shared).arg(&index_object)
+            .arg("-L").arg(&runtime_dir).arg("-lhacklang_cranelift_runtime")
+            .arg("-rpath").arg(&runtime_dir).output().expect("link array-index HIR object");
+        assert!(index_link.status.success(), "array-index object link failed: {}",
+            String::from_utf8_lossy(&index_link.stderr));
+        let index_path = CString::new(index_shared.to_string_lossy().as_bytes()).unwrap();
+        let index_handle = unsafe { dlopen(index_path.as_ptr(), 2) };
+        assert!(!index_handle.is_null(), "dlopen failed for array-index object");
+        let index_address = unsafe { dlsym(index_handle, hir_entry_name.as_ptr()) };
+        assert!(!index_address.is_null(), "array-index hl_entry symbol missing");
+        let index_entry: unsafe extern "C" fn(*mut HlCraneliftContext, *mut HlCraneliftValue) -> i32 =
+            unsafe { std::mem::transmute(index_address) };
+        let mut index_context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(100, 4096, &mut index_context), 0);
+        let mut indexed_value = HlCraneliftValue::number(-1.0);
+        assert_eq!(unsafe { index_entry(index_context, &mut indexed_value) }, 0);
+        assert_eq!(indexed_value.tag, 2);
+        assert_eq!(indexed_value.payload, 1);
+        assert_eq!(hl_cranelift_context_destroy(index_context), 0);
+
+        // A runtime bounds error must propagate without modifying the output.
+        let out_of_bounds_expression = crate::hir::Expression {
+            id: crate::hir::ExprId(22),
+            kind: crate::hir::ExprKind::Index {
+                target: Box::new(crate::hir::Expression {
+                    id: crate::hir::ExprId(20),
+                    kind: crate::hir::ExprKind::Array(vec![
+                        crate::hir::Expression { id: crate::hir::ExprId(18), kind: crate::hir::ExprKind::Number(3.0) },
+                    ]),
+                }),
+                index: Box::new(crate::hir::Expression {
+                    id: crate::hir::ExprId(21), kind: crate::hir::ExprKind::Number(1.0),
+                }),
+            },
+        };
+        let oob_object = std::env::temp_dir().join(format!("{stem}-index-oob.o"));
+        let oob_shared = std::env::temp_dir().join(format!("{stem}-index-oob.so"));
+        crate::cranelift_aggregates::emit_array_index_object(&out_of_bounds_expression, &oob_object)
+            .expect("emit out-of-bounds HIR object");
+        let oob_link = Command::new("ld")
+            .arg("-shared").arg("-o").arg(&oob_shared).arg(&oob_object)
+            .arg("-L").arg(&runtime_dir).arg("-lhacklang_cranelift_runtime")
+            .arg("-rpath").arg(&runtime_dir).output().expect("link out-of-bounds object");
+        assert!(oob_link.status.success(), "out-of-bounds object link failed: {}",
+            String::from_utf8_lossy(&oob_link.stderr));
+        let oob_path = CString::new(oob_shared.to_string_lossy().as_bytes()).unwrap();
+        let oob_handle = unsafe { dlopen(oob_path.as_ptr(), 2) };
+        assert!(!oob_handle.is_null(), "dlopen failed for out-of-bounds object");
+        let oob_address = unsafe { dlsym(oob_handle, hir_entry_name.as_ptr()) };
+        assert!(!oob_address.is_null(), "out-of-bounds hl_entry symbol missing");
+        let oob_entry: unsafe extern "C" fn(*mut HlCraneliftContext, *mut HlCraneliftValue) -> i32 =
+            unsafe { std::mem::transmute(oob_address) };
+        let mut oob_context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(100, 4096, &mut oob_context), 0);
+        let mut untouched = HlCraneliftValue::number(77.0);
+        assert_eq!(unsafe { oob_entry(oob_context, &mut untouched) }, 11);
+        assert_eq!(untouched.as_number(), Some(77.0));
+        assert_eq!(hl_cranelift_context_destroy(oob_context), 0);
+
         // Execute HIR string-length lowering against the same standalone runtime.
         // The literal contains three Unicode scalar values but seven UTF-8 bytes.
         let string_expression = crate::hir::Expression {
@@ -352,10 +432,12 @@ mod tests {
         assert_eq!(unsafe { hir_entry(core::ptr::null_mut(), &mut invalid_output) }, 1);
         assert_eq!(invalid_output, 123);
 
+        assert_eq!(unsafe { dlclose(oob_handle) }, 0);
+        assert_eq!(unsafe { dlclose(index_handle) }, 0);
         assert_eq!(unsafe { dlclose(string_handle) }, 0);
         assert_eq!(unsafe { dlclose(empty_handle) }, 0);
         assert_eq!(unsafe { dlclose(hir_handle) }, 0);
-        for path in [&string_object, &string_shared, &hir_object, &hir_shared, &empty_object, &empty_shared] {
+        for path in [&oob_object, &oob_shared, &index_object, &index_shared, &string_object, &string_shared, &hir_object, &hir_shared, &empty_object, &empty_shared] {
             std::fs::remove_file(path).expect("remove generated HIR artifact");
         }
         assert_eq!(unsafe { dlclose(handle) }, 0);

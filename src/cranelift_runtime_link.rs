@@ -514,7 +514,7 @@ mod tests {
             let mut parser = Parser::new(tokens);
             let ast = parser.parse_program().expect("parse differential source");
             let mut evaluator = Evaluator::new();
-            evaluator.evaluate(&ast).expect("evaluate interpreter reference");
+            evaluator.evaluate(&ast).unwrap_or_else(|error| panic!("evaluate interpreter reference for {source:?}: {error}"));
             match evaluator.get_var(variable) {
                 Some(Value::Number(value)) => *value,
                 other => panic!("interpreter variable {variable} is not a number: {other:?}"),

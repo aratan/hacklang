@@ -721,6 +721,7 @@ fn infer_expression_type(
     returns: &HashMap<FunctionId, ValueType>,
 ) -> Result<Option<ValueType>, String> {
     Ok(match &expression.kind {
+        ExprKind::Read(binding) => values.get(binding).copied(),
         ExprKind::Number(value) if value.is_finite() => Some(ValueType::Number),
         ExprKind::Number(_) => return Err("NaN e infinito no están soportados en funciones Cranelift".into()),
         ExprKind::Bool(_) => Some(ValueType::Bool),

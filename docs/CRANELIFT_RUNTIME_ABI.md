@@ -83,7 +83,7 @@ The manifest deliberately leaves undecided:
 - [x] Execute generated functions using local Number/Bool arrays against the standalone runtime: creation, copy assignment, length, computed indexing, Bool conditions, direct-call context forwarding, independent repeated activations and sticky out-of-bounds diagnostics (push #1938 and pull_request #1939 passed at HEAD `acb363e`).
 - [x] Execute generated functions using local UTF-8 strings against the standalone runtime: creation, immutable binding copies, Unicode-scalar length/indexing and context forwarding (push #1955 and pull_request #1956 passed at HEAD `b7d0ddb`).
 - [x] Execute generated functions using local maps against the standalone runtime: Number/Bool/String values, string keys, value-copy assignment, duplicate-key first-match lookup, length, direct-call context forwarding and sticky missing-key diagnostics (pull_request #1983 passed; push #1982 final checks pending).
-- [ ] Execute generated array/map `IndexAssign` against the standalone runtime, proving value-copy isolation and first-match map updates (implementation and integration assertions added; current CI pending).
+- [ ] Execute generated array/map `IndexAssign` against the standalone runtime, proving value-copy isolation and first-match map updates, with interpreter differential results (implementation and assertions added; current CI pending).
 - [ ] Keep explicit runtime export checks for `string_new`, `string_len` and `string_index` in CI (follow-up workflow validation pending).
 - [x] Add context-owned UTF-8 strings with byte-budget enforcement and C ABI tests.
 - [x] Add heterogeneous value-copy arrays with nested deep clone, indexed get/set, recursive equality and byte-budget enforcement.

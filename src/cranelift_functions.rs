@@ -1732,6 +1732,91 @@ pub fn emit_function_object(
         module.clear_context(&mut context);
     }
 
+
+    // Compile the module-level body into the same object as its statically
+    // declared functions. This first entrypoint deliberately supports scalar
+    // bindings/calls only; aggregate module storage and I/O need separate ABI
+    // contracts and are rejected by the callbacks below.
+    let mut entry_signature = module.make_signature();
+    entry_signature.params.push(AbiParam::new(pointer_type)); // HlCraneliftContext*
+    entry_signature.returns.push(AbiParam::new(types::F64));
+    let entry_id = module.declare_function("hl_entry", Linkage::Export, &entry_signature)
+        .map_err(|error| error.to_string())?;
+    let mut entry_context = module.make_context();
+    entry_context.func.signature = entry_signature;
+    let mut entry_builder_context = FunctionBuilderContext::new();
+    {
+        let mut builder = FunctionBuilder::new(&mut entry_context.func, &mut entry_builder_context);
+        let entry = builder.create_block();
+        builder.append_block_params_for_function_params(entry);
+        builder.switch_to_block(entry);
+        builder.seal_block(entry);
+        let runtime_context = builder.block_params(entry)[0];
+        let local_function_refs: HashMap<_, _> = function_refs.iter()
+            .map(|(id, function_ref)| (*id, module.declare_func_in_func(*function_ref, builder.func)))
+            .collect();
+        let runtime_helpers = runtime_helper_ids.map(|(array_new_id, array_clone_id, array_len_id, array_get_id, array_set_id, string_new_id, string_len_id, string_index_id, map_new_id, map_clone_id, map_len_id, map_get_id, map_set_id, record_error_id)| RuntimeFunctionRefs {
+            array_new: module.declare_func_in_func(array_new_id, builder.func),
+            array_clone: module.declare_func_in_func(array_clone_id, builder.func),
+            array_len: module.declare_func_in_func(array_len_id, builder.func),
+            array_get: module.declare_func_in_func(array_get_id, builder.func),
+            array_set: module.declare_func_in_func(array_set_id, builder.func),
+            string_new: module.declare_func_in_func(string_new_id, builder.func),
+            string_len: module.declare_func_in_func(string_len_id, builder.func),
+            string_index: module.declare_func_in_func(string_index_id, builder.func),
+            map_new: module.declare_func_in_func(map_new_id, builder.func),
+            map_clone: module.declare_func_in_func(map_clone_id, builder.func),
+            map_len: module.declare_func_in_func(map_len_id, builder.func),
+            map_get: module.declare_func_in_func(map_get_id, builder.func),
+            map_set: module.declare_func_in_func(map_set_id, builder.func),
+            record_error: module.declare_func_in_func(record_error_id, builder.func),
+        });
+        let mut values = Values::new();
+        let mut cell_ptrs = HashMap::new();
+        let mut loops = Vec::<LoopBlocks>::new();
+        let mut lower_expr = |builder: &mut FunctionBuilder<'_>, expression: &Expression, values: &Values| {
+            lower_expression_with_calls(
+                builder, runtime_context, expression, values, &bindings, &returns, &parameter_types,
+                &local_function_refs, &arities, &cell_ptrs, &function_captures,
+                runtime_helpers.as_ref(), pointer_type
+            )
+        };
+        let mut write_binding = |_builder: &mut FunctionBuilder<'_>, binding: BindingId, lowered: TypedValue, values: &mut Values| {
+            if !matches!(lowered.ty, ValueType::Number | ValueType::Bool) {
+                return Err("El entrypoint Cranelift inicial solo admite bindings escalares; agregados de módulo aún no soportados".into());
+            }
+            if let Some(previous) = values.get(&binding) {
+                if previous.ty != lowered.ty {
+                    return Err("Cambio de tipo en binding de módulo Cranelift".into());
+                }
+            }
+            values.insert(binding, lowered);
+            Ok(())
+        };
+        let mut write_index = |_builder: &mut FunctionBuilder<'_>, _binding: BindingId, _indices: &[Expression], _value: &Expression, _values: &mut Values| {
+            Err("La asignación indexada en el ámbito de módulo aún no está soportada por Cranelift".into())
+        };
+        let mut return_value = |builder: &mut FunctionBuilder<'_>, value: TypedValue| {
+            if value.ty != ValueType::Number {
+                return Err("El entrypoint Cranelift inicial solo puede devolver number".into());
+            }
+            builder.ins().return_(&[value.value]);
+            Ok(())
+        };
+        let reachable = lower_statements_with(
+            &mut builder, &program.statements, &mut values, &mut loops,
+            &mut lower_expr, &mut write_binding, &mut write_index, &mut return_value
+        )?;
+        if reachable {
+            let zero = builder.ins().f64const(0.0);
+            builder.ins().return_(&[zero]);
+        }
+        builder.finalize(entry);
+    }
+    module.define_function(entry_id, &mut entry_context)
+        .map_err(|error| format!("No se pudo definir hl_entry: {error}"))?;
+    module.clear_context(&mut entry_context);
+
     let bytes = module.finish().object.write().map_err(|error| error.to_string())?;
     std::fs::write(output, bytes).map_err(|error| format!("No se pudo escribir objeto Cranelift: {error}"))
 }

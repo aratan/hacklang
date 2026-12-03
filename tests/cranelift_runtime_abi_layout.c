@@ -66,7 +66,7 @@ int main(void) {
     if (hl_cranelift_string_new(string_context, string_bytes, sizeof(string_bytes), &string_two) != HL_RUNTIME_OK) return 21;
     if (hl_cranelift_print(string_context, &string_one) != HL_RUNTIME_OK) return 63;
     if (hl_cranelift_context_output_copy(string_context, output, sizeof(output), &output_length) != HL_RUNTIME_OK) return 64;
-    const uint8_t expected_output[] = { '1','2','.','5','\\n','f','a','l','s','e','\\n','A',0,'B','\\n' };
+    const uint8_t expected_output[] = { '1','2','.','5','\n','f','a','l','s','e','\n','A',0,'B','\n' };
     if (output_length != sizeof(expected_output) || memcmp(output, expected_output, sizeof(expected_output)) != 0) return 65;
     if (hl_cranelift_context_output_clear(string_context) != HL_RUNTIME_OK) return 66;
     if (hl_cranelift_context_output_copy(string_context, output, sizeof(output), &output_length) != HL_RUNTIME_OK || output_length != 0) return 67;

@@ -69,9 +69,12 @@ fn lower_array_literal(
 
     let output_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
     let output = builder.ins().stack_addr(pointer_type, output_slot, 0);
-    builder.ins().store(MemFlagsData::new(), builder.ins().iconst(types::I32, 4), output, 0);
-    builder.ins().store(MemFlagsData::new(), builder.ins().iconst(types::I32, 0), output, 4);
-    builder.ins().store(MemFlagsData::new(), builder.ins().iconst(types::I64, 0), output, 8);
+    let init_tag = builder.ins().iconst(types::I32, 4);
+    builder.ins().store(MemFlagsData::new(), init_tag, output, 0);
+    let init_flags = builder.ins().iconst(types::I32, 0);
+    builder.ins().store(MemFlagsData::new(), init_flags, output, 4);
+    let init_payload = builder.ins().iconst(types::I64, 0);
+    builder.ins().store(MemFlagsData::new(), init_payload, output, 8);
 
     let items_pointer = if literals.is_empty() {
         builder.ins().iconst(pointer_type, 0)
@@ -271,7 +274,7 @@ fn infer_expression_type(
         ExprKind::Array(items) => {
             let mut element_type = None;
             for item in items {
-                let item_type = match item.kind {
+                let item_type = match &item.kind {
                     ExprKind::Number(value) if value.is_finite() => ValueType::Number,
                     ExprKind::Number(_) => return Err("NaN e infinito no están soportados en arrays Cranelift".into()),
                     ExprKind::Bool(_) => ValueType::Bool,
@@ -674,6 +677,32 @@ pub fn emit_function_object(
     let mut module = ObjectModule::new(object_builder);
 
     let pointer_type = module.target_config().pointer_type();
+    let mut array_new_signature = module.make_signature();
+    array_new_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type)]);
+    array_new_signature.returns.push(AbiParam::new(types::I32));
+    let array_new_id = module.declare_function("hl_cranelift_array_new", Linkage::Import, &array_new_signature)
+        .map_err(|error| error.to_string())?;
+    let mut array_clone_signature = module.make_signature();
+    array_clone_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type)]);
+    array_clone_signature.returns.push(AbiParam::new(types::I32));
+    let array_clone_id = module.declare_function("hl_cranelift_array_clone", Linkage::Import, &array_clone_signature)
+        .map_err(|error| error.to_string())?;
+    let mut array_len_signature = module.make_signature();
+    array_len_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type)]);
+    array_len_signature.returns.push(AbiParam::new(types::I32));
+    let array_len_id = module.declare_function("hl_cranelift_array_len", Linkage::Import, &array_len_signature)
+        .map_err(|error| error.to_string())?;
+    let mut array_get_signature = module.make_signature();
+    array_get_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type)]);
+    array_get_signature.returns.push(AbiParam::new(types::I32));
+    let array_get_id = module.declare_function("hl_cranelift_array_get", Linkage::Import, &array_get_signature)
+        .map_err(|error| error.to_string())?;
+    let mut record_error_signature = module.make_signature();
+    record_error_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(types::I32)]);
+    record_error_signature.returns.push(AbiParam::new(types::I32));
+    let record_error_id = module.declare_function("hl_cranelift_context_record_error", Linkage::Import, &record_error_signature)
+        .map_err(|error| error.to_string())?;
+
     let mut function_refs = HashMap::new();
     let mut signatures = HashMap::new();
     for function in &program.functions {
@@ -706,11 +735,33 @@ pub fn emit_function_object(
             let local_function_refs: HashMap<_, _> = function_refs.iter()
                 .map(|(id, function_ref)| (*id, module.declare_func_in_func(*function_ref, builder.func)))
                 .collect();
+            let runtime_helpers = RuntimeFunctionRefs {
+                array_new: module.declare_func_in_func(array_new_id, builder.func),
+                array_clone: module.declare_func_in_func(array_clone_id, builder.func),
+                array_len: module.declare_func_in_func(array_len_id, builder.func),
+                array_get: module.declare_func_in_func(array_get_id, builder.func),
+                record_error: module.declare_func_in_func(record_error_id, builder.func),
+            };
             let activation = &memory.function_activations[&function.id];
             let parameters = builder.block_params(entry).to_vec();
             let runtime_context = parameters[0];
             let mut values = Values::new();
             let mut cell_ptrs = HashMap::new();
+            // Materialize the frame slots assigned by FunctionActivationPlan.
+            // Aggregate bindings store their 16-byte HlCraneliftValue in these slots.
+            let mut frame_slot_pointers = HashMap::new();
+            let mut planned_frame_pointers = HashMap::new();
+            for (binding, slot_index) in &activation.frame_slots {
+                let pointer = if let Some(pointer) = frame_slot_pointers.get(slot_index).copied() {
+                    pointer
+                } else {
+                    let slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+                    let pointer = builder.ins().stack_addr(pointer_type, slot, 0);
+                    frame_slot_pointers.insert(*slot_index, pointer);
+                    pointer
+                };
+                planned_frame_pointers.insert(*binding, pointer);
+            }
             let mut argument_index = 1usize;
             for captured in &function_captures[&function.id] {
                 cell_ptrs.insert(*captured, parameters[argument_index]);
@@ -741,14 +792,14 @@ pub fn emit_function_object(
             let result = match &function.body.expression {
                 Some(expression) => Some(lower_expression_with_calls(
                     &mut builder, runtime_context, expression, &values, &bindings, &returns, &local_function_refs,
-                    &arities, &cell_ptrs, &function_captures
+                    &arities, &cell_ptrs, &function_captures, &runtime_helpers, pointer_type
                 )?),
                 None => {
                     let mut loops: Vec<LoopBlocks> = Vec::new();
                     let mut lower_expr = |builder: &mut FunctionBuilder<'_>, expression: &Expression, values: &Values| {
                         lower_expression_with_calls(
                             builder, runtime_context, expression, values, &bindings, &returns, &local_function_refs,
-                            &arities, &cell_ptrs, &function_captures
+                            &arities, &cell_ptrs, &function_captures, &runtime_helpers, pointer_type
                         )
                     };
                     let mut write_binding = |builder: &mut FunctionBuilder<'_>, binding: BindingId, lowered: TypedValue, values: &mut Values| {
@@ -757,6 +808,19 @@ pub fn emit_function_object(
                                 return Err("Las celdas compartidas Cranelift de esta fase requieren number".into());
                             }
                             builder.ins().store(MemFlagsData::new(), lowered.value, pointer, 0);
+                        } else if matches!(lowered.ty, ValueType::ArrayNumber | ValueType::ArrayBool) {
+                            if let Some(previous) = values.get(&binding) {
+                                if previous.ty != lowered.ty {
+                                    return Err("Cambio de tipo en asignación Cranelift".into());
+                                }
+                            }
+                            let destination = planned_frame_pointers.get(&binding).copied()
+                                .ok_or_else(|| format!("Binding de array {} sin slot en FunctionActivationPlan", binding.0))?;
+                            for (offset, ty) in [(0, types::I32), (4, types::I32), (8, types::I64)] {
+                                let part = builder.ins().load(ty, MemFlagsData::new(), lowered.value, offset);
+                                builder.ins().store(MemFlagsData::new(), part, destination, offset);
+                            }
+                            values.insert(binding, TypedValue { value: destination, ty: lowered.ty });
                         } else {
                             if let Some(previous) = values.get(&binding) {
                                 if previous.ty != lowered.ty {

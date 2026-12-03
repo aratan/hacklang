@@ -314,7 +314,7 @@ jobs:
           rust_lld="$(rustc --print sysroot)/lib/rustlib/$host/bin/rust-lld"
           test -x "$rust_lld"
           packages=()
-          for package in gcc g++ clang gcc-12 gcc-13 gcc-14 gcc-15 g++-12 g++-13 g++-14 g++-15 clang-14 clang-15 clang-16 clang-17 clang-18 clang-19; do
+          for package in gcc g++ clang gcc-12 gcc-13 gcc-14 gcc-15 g++-12 g++-13 g++-14 g++-15 clang-14 clang-15 clang-16 clang-17 clang-18 clang-19 clang-20 clang-21 clang-22 clang-23; do
             if dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null | grep -qx installed; then
               packages+=("$package")
             fi

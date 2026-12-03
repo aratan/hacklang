@@ -18,6 +18,7 @@ pub(crate) enum ValueType {
     Bool,
     ArrayNumber,
     ArrayBool,
+    String,
 }
 
 #[derive(Clone, Copy)]

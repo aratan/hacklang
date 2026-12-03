@@ -35,7 +35,7 @@ impl fmt::Display for FsError {
     }
 }
 
-fn filesystem_permission_granted() -> bool {
+pub(crate) fn filesystem_permission_granted() -> bool {
     std::env::var("HACKLANG_ALLOW_FS").ok().as_deref() == Some("1")
 }
 

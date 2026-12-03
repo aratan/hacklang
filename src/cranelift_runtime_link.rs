@@ -797,6 +797,36 @@ mod tests {
         assert_eq!(string_return_actual, string_return_expected,
             "string returns must preserve the immutable context-owned handle");
 
+
+        // Aggregate parameters are passed as HlCraneliftValue pointers and
+        // materialized in the callee's FunctionActivationPlan frame slots.
+        let array_parameter_source = "let consume = |items| (return len(items) + items[1];); let caller = |n| consume([10, 20]) + n; let expected = caller(1);";
+        let array_parameter_expected = interpret_number(array_parameter_source, "expected");
+        let (array_parameter_actual, array_parameter_error) = run_generated_function(
+            array_parameter_source, 1, 1.0, &runtime_dir, &stem, "array-parameter"
+        );
+        assert_eq!(array_parameter_error, 0);
+        assert_eq!(array_parameter_actual, array_parameter_expected,
+            "array parameters must be copied into activation slots");
+
+        let map_parameter_source = "let consume = |items| (return len(items) + items[\\"x\\"];); let caller = |n| consume(@(\\"x\\": 10)) + n; let expected = caller(1);";
+        let map_parameter_expected = interpret_number(map_parameter_source, "expected");
+        let (map_parameter_actual, map_parameter_error) = run_generated_function(
+            map_parameter_source, 1, 1.0, &runtime_dir, &stem, "map-parameter"
+        );
+        assert_eq!(map_parameter_error, 0);
+        assert_eq!(map_parameter_actual, map_parameter_expected,
+            "map parameters must preserve the existing runtime value semantics");
+
+        let string_parameter_source = "let consume = |text| (return len(text) + len(text[1]);); let caller = |n| consume(\\"aé🙂\\") + n; let expected = caller(1);";
+        let string_parameter_expected = interpret_number(string_parameter_source, "expected");
+        let (string_parameter_actual, string_parameter_error) = run_generated_function(
+            string_parameter_source, 1, 1.0, &runtime_dir, &stem, "string-parameter"
+        );
+        assert_eq!(string_parameter_error, 0);
+        assert_eq!(string_parameter_actual, string_parameter_expected,
+            "string parameters must preserve immutable UTF-8 handles");
+
         // A runtime index failure is recorded in the same context and remains
         // observable even though the current function ABI returns a scalar.
         let failing_source = "let inspect = |n| (let values = [10, 20]; return values[n];);";

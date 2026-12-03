@@ -19,6 +19,9 @@ pub(crate) enum ValueType {
     ArrayNumber,
     ArrayBool,
     String,
+    MapNumber,
+    MapBool,
+    MapString,
 }
 
 #[derive(Clone, Copy)]

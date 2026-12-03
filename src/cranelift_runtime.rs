@@ -51,6 +51,12 @@ const PURE: HelperEffects = HelperEffects {
     roots: RootEffect::None,
 };
 
+const CONTEXT_MUTATING: HelperEffects = HelperEffects {
+    allocates: false,
+    may_collect: false,
+    roots: RootEffect::None,
+};
+
 const CONTEXT_ALLOCATING: HelperEffects = HelperEffects {
     allocates: true,
     may_collect: false,

@@ -1,8 +1,8 @@
-//! Provisional runtime-helper manifest for the experimental Cranelift backend.
+//! Runtime-helper manifest for the experimental Cranelift backend.
 //!
-//! Central contract inventory. Number/Bool, context and immutable UTF-8 string
-//! helpers are implemented in cranelift_runtime_value.rs; no helper is assumed to exist in native_runtime.c.
-//! No helper is assumed to exist in native_runtime.c.
+//! Central contract inventory for the standalone runtime. Scalar, context,
+//! string, array and map helpers are implemented in the Rust runtime crate;
+//! this manifest does not describe or depend on the private C runtime ABI.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HelperPhase {
@@ -268,22 +268,12 @@ pub const HELPERS: &[RuntimeHelper] = &[
         failure: FailureMode::StatusWithoutOutputMutation,
         phase: HelperPhase::ImplementedInRuntime,
     },
-    RuntimeHelper {
-        symbol: "hl_cranelift_index_get",
-        signature: "i32(void *context, const void *target, const void *index, void *out_value)",
-        effects: HelperEffects {
-            allocates: false,
-            may_collect: false,
-            roots: RootEffect::InputsMustBeRooted,
-        },
-        failure: FailureMode::StatusWithContextDiagnostic,
-        phase: HelperPhase::Proposed,
-    },
 ];
 
-/// Managed values, pointer handles and the target's full calling convention
-/// remain unspecified. The scalar representation is defined in
-/// cranelift_runtime_value.rs and checked with compile-time layout assertions.
+/// Managed values use context-local handles in the fixed C-compatible
+/// HlCraneliftValue layout. The standalone runtime has concrete per-type
+/// helpers (array_get/set, map_get/set and string_index); there is no generic
+/// index helper or second aggregate runtime contract.
 pub fn helper(symbol: &str) -> Option<&'static RuntimeHelper> {
     HELPERS.iter().find(|entry| entry.symbol == symbol)
 }

@@ -1577,6 +1577,34 @@ mod tests {
     }
 
     #[test]
+    fn print_runtime_formats_nested_arrays_and_maps_like_evaluator_debug() {
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(100, 32_768, &mut context), HL_RUNTIME_OK);
+        let text = b"x";
+        let mut string = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_string_new(context, text.as_ptr(), text.len(), &mut string), HL_RUNTIME_OK);
+        let items = [HlCraneliftValue::number(1.0), HlCraneliftValue::boolean(true), string];
+        let mut array = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_array_new(context, items.as_ptr(), items.len(), &mut array), HL_RUNTIME_OK);
+        let key_bytes = b"k";
+        let mut key = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_string_new(context, key_bytes.as_ptr(), key_bytes.len(), &mut key), HL_RUNTIME_OK);
+        let entries = [HlCraneliftMapEntry { key, value: array }];
+        let mut map = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_map_new(context, entries.as_ptr(), entries.len(), &mut map), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_print(context, &array), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_print(context, &map), HL_RUNTIME_OK);
+        let mut output = [0u8; 512];
+        let mut length = 0usize;
+        assert_eq!(hl_cranelift_context_output_copy(context, output.as_mut_ptr(), output.len(), &mut length), HL_RUNTIME_OK);
+        assert_eq!(
+            &output[..length],
+            b"Array([Number(1.0), Bool(true), String(\"x\")])\nMap([(String(\"k\"), Array([Number(1.0), Bool(true), String(\"x\")]))])\n"
+        );
+        assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
+    }
+
+    #[test]
     fn print_runtime_buffers_scalars_and_utf8_strings() {
         let mut context = core::ptr::null_mut();
         assert_eq!(hl_cranelift_context_create(100, 8192, &mut context), HL_RUNTIME_OK);

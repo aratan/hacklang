@@ -2001,7 +2001,7 @@ mod tests {
             use crate::hir::{ExprId, ExprKind, Expression, StmtId, StmtKind, Statement};
             use std::{ffi::{c_void, CString}, os::unix::ffi::OsStrExt, process::Command};
 
-            let source = "let positive = |x| x > 0; let result = positive(41) ? 42 : 0;";
+            let source = "let positive = |x| x > 0; print 12.5; print positive(41); print \"aé🙂\"; let result = positive(41) ? 42 : 0;";
             let mut lexer = Lexer::new(source.to_string());
             let tokens = lexer.tokenize().unwrap();
             let mut parser = Parser::new(tokens);
@@ -2048,7 +2048,28 @@ mod tests {
             let address = unsafe { dlsym(handle, symbol.as_ptr()) };
             assert!(!address.is_null(), "missing hl_entry symbol");
             let entry: extern "C" fn(*mut c_void) -> f64 = unsafe { std::mem::transmute(address) };
-            assert_eq!(entry(core::ptr::null_mut()), 42.0);
+            let mut runtime_context = core::ptr::null_mut();
+            assert_eq!(
+                crate::cranelift_runtime_value::hl_cranelift_context_create(
+                    10_000, 1_048_576, &mut runtime_context
+                ),
+                crate::cranelift_runtime_value::HL_RUNTIME_OK
+            );
+            assert_eq!(entry(runtime_context), 42.0);
+            let mut native_output = [0u8; 64];
+            let mut native_output_length = 0usize;
+            assert_eq!(
+                crate::cranelift_runtime_value::hl_cranelift_context_output_copy(
+                    runtime_context, native_output.as_mut_ptr(), native_output.len(),
+                    &mut native_output_length
+                ),
+                crate::cranelift_runtime_value::HL_RUNTIME_OK
+            );
+            assert_eq!(&native_output[..native_output_length], "12.5\\ntrue\\naé🙂\\n".as_bytes());
+            assert_eq!(
+                crate::cranelift_runtime_value::hl_cranelift_context_destroy(runtime_context),
+                crate::cranelift_runtime_value::HL_RUNTIME_OK
+            );
             // Differential check: the interpreter must produce the same module binding.
             let mut evaluator = crate::evaluador::Evaluator::new();
             evaluator.evaluate(&ast).expect("evaluate source with interpreter");

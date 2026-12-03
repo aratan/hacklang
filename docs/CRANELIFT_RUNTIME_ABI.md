@@ -96,3 +96,18 @@ The manifest deliberately leaves undecided:
 - [ ] Define the standalone runtime ABI for escaping closures and managed function values; retain the existing non-escaping closure lowering in `src/cranelift_functions.rs`.
 
 Do not change memory planning, ownership or escape analysis as part of this phase. Do not connect this runtime to CLI execution until generated code, linking, error paths and semantic parity are validated.
+
+
+## Module entrypoint (experimental)
+
+The isolated module-object lowering now exports:
+
+```c
+double hl_entry(HlCraneliftContext *context);
+```
+
+The entrypoint shares the function object's runtime context and imported helper set. Module-scope bindings for arrays, ordered maps and immutable UTF-8 strings are materialized in stable entrypoint stack slots. Aggregate assignment and indexed writes reuse the existing clone and `array_set`/`map_set` helpers; this does not add a second collection runtime or change memory planning, ownership, escape analysis, or closure lowering.
+
+Runtime-helper import detection must inspect both `Program.statements` and function bodies: top-level aggregate expressions execute inside `hl_entry`, not inside a generated function. This is covered by the module-aggregate integration test, which links the emitted object against the standalone runtime and compares its result with the interpreter.
+
+The entrypoint currently returns a numeric result and does not yet implement `print`, `io_read_line`, `fs_read`, or `fs_write`. These require an explicit output/builtin ABI and reuse of the established builtin contracts; they must not be silently treated as supported. Cranelift remains experimental and is not connected to `hl build`. The C backend remains the product backend until the full HIR, runtime, linking and no-C toolchain gates pass.

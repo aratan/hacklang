@@ -487,6 +487,84 @@ fn lower_map_index(
     Ok(TypedValue { value, ty: result_type })
 }
 
+
+fn lower_index_assignment(
+    builder: &mut FunctionBuilder<'_>,
+    runtime_context: cranelift_codegen::ir::Value,
+    binding: BindingId,
+    indices: &[Expression],
+    value_expression: &Expression,
+    values: &Values,
+    bindings: &HashMap<BindingId, FunctionId>,
+    returns: &HashMap<FunctionId, ValueType>,
+    function_refs: &HashMap<FunctionId, cranelift_codegen::ir::FuncRef>,
+    arities: &HashMap<FunctionId, usize>,
+    cell_ptrs: &HashMap<BindingId, cranelift_codegen::ir::Value>,
+    function_captures: &HashMap<FunctionId, Vec<BindingId>>,
+    helpers: &RuntimeFunctionRefs,
+    pointer_type: cranelift_codegen::ir::Type,
+) -> Result<(), String> {
+    if indices.len() != 1 {
+        return Err("IndexAssign Cranelift admite exactamente un índice".into());
+    }
+    let aggregate = values.get(&binding).copied()
+        .ok_or_else(|| format!("Binding agregado no inicializado: {}", binding.0))?;
+    let index = lower_expression_with_calls(
+        builder, runtime_context, &indices[0], values, bindings, returns, function_refs,
+        arities, cell_ptrs, function_captures, Some(helpers), pointer_type
+    )?;
+    let value = lower_expression_with_calls(
+        builder, runtime_context, value_expression, values, bindings, returns, function_refs,
+        arities, cell_ptrs, function_captures, Some(helpers), pointer_type
+    )?;
+
+    let helper = match aggregate.ty {
+        ValueType::ArrayNumber => {
+            if index.ty != ValueType::Number || value.ty != ValueType::Number {
+                return Err("Array number requiere índice y valor number".into());
+            }
+            helpers.array_set
+        }
+        ValueType::ArrayBool => {
+            if index.ty != ValueType::Number || value.ty != ValueType::Bool {
+                return Err("Array bool requiere índice number y valor bool".into());
+            }
+            helpers.array_set
+        }
+        ValueType::MapNumber => {
+            if !matches!(index.ty, ValueType::Number | ValueType::Bool | ValueType::String) || value.ty != ValueType::Number {
+                return Err("Map number requiere clave number/bool/string y valor number".into());
+            }
+            helpers.map_set
+        }
+        ValueType::MapBool => {
+            if !matches!(index.ty, ValueType::Number | ValueType::Bool | ValueType::String) || value.ty != ValueType::Bool {
+                return Err("Map bool requiere clave number/bool/string y valor bool".into());
+            }
+            helpers.map_set
+        }
+        ValueType::MapString => {
+            if !matches!(index.ty, ValueType::Number | ValueType::Bool | ValueType::String) || value.ty != ValueType::String {
+                return Err("Map string requiere clave number/bool/string y valor string".into());
+            }
+            helpers.map_set
+        }
+        ValueType::String => return Err("Los strings Cranelift son inmutables".into()),
+        _ => return Err("IndexAssign requiere un array o mapa local".into()),
+    };
+
+    let index_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+    let index_pointer = builder.ins().stack_addr(pointer_type, index_slot, 0);
+    write_typed_value(builder, index_pointer, index, pointer_type)?;
+    let value_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+    let value_pointer = builder.ins().stack_addr(pointer_type, value_slot, 0);
+    write_typed_value(builder, value_pointer, value, pointer_type)?;
+    let call = builder.ins().call(helper, &[runtime_context, aggregate.value, index_pointer, value_pointer]);
+    let status = builder.inst_results(call)[0];
+    record_runtime_status(builder, runtime_context, status, helpers);
+    Ok(())
+}
+
 fn expression_uses_array_runtime(expression: &Expression) -> bool {
     match &expression.kind {
         ExprKind::Array(_) | ExprKind::String(_) | ExprKind::Length(_) | ExprKind::Index { .. } => true,

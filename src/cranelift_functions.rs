@@ -913,9 +913,163 @@ fn infer_statement_return_type(
     Ok(result)
 }
 
+fn record_call_parameter_constraints(
+    expression: &Expression,
+    values: &HashMap<BindingId, ValueType>,
+    bindings: &HashMap<BindingId, FunctionId>,
+    returns: &HashMap<FunctionId, ValueType>,
+    constraints: &mut HashMap<FunctionId, Vec<Option<ValueType>>>,
+) -> Result<(), String> {
+    match &expression.kind {
+        ExprKind::Call { callee, args } => {
+            let target = resolve_direct_callee(callee, bindings)?;
+            let slots = constraints.entry(target).or_insert_with(|| vec![None; args.len()]);
+            if slots.len() != args.len() {
+                return Err(format!("Aridad incoherente al inferir parámetros de FunctionId {}", target.0));
+            }
+            for (index, argument) in args.iter().enumerate() {
+                if let Some(found) = infer_expression_type(argument, values, bindings, returns)? {
+                    if slots[index].is_some_and(|previous| previous != found) {
+                        return Err(format!("El parámetro {} de FunctionId {} recibe tipos incompatibles", index, target.0));
+                    }
+                    slots[index] = Some(found);
+                }
+                record_call_parameter_constraints(argument, values, bindings, returns, constraints)?;
+            }
+            record_call_parameter_constraints(callee, values, bindings, returns, constraints)?;
+        }
+        ExprKind::Binary { left, right, .. } => {
+            record_call_parameter_constraints(left, values, bindings, returns, constraints)?;
+            record_call_parameter_constraints(right, values, bindings, returns, constraints)?;
+        }
+        ExprKind::Ternary { condition, when_true, when_false } => {
+            record_call_parameter_constraints(condition, values, bindings, returns, constraints)?;
+            record_call_parameter_constraints(when_true, values, bindings, returns, constraints)?;
+            record_call_parameter_constraints(when_false, values, bindings, returns, constraints)?;
+        }
+        ExprKind::Array(items) | ExprKind::BuiltinCall { args: items, .. } => {
+            for item in items {
+                record_call_parameter_constraints(item, values, bindings, returns, constraints)?;
+            }
+        }
+        ExprKind::Map(entries) => {
+            for (key, value) in entries {
+                record_call_parameter_constraints(key, values, bindings, returns, constraints)?;
+                record_call_parameter_constraints(value, values, bindings, returns, constraints)?;
+            }
+        }
+        ExprKind::Length(target) => record_call_parameter_constraints(target, values, bindings, returns, constraints)?,
+        ExprKind::Index { target, index } => {
+            record_call_parameter_constraints(target, values, bindings, returns, constraints)?;
+            record_call_parameter_constraints(index, values, bindings, returns, constraints)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn record_statement_parameter_constraints(
+    statements: &[Statement],
+    values: &mut HashMap<BindingId, ValueType>,
+    bindings: &HashMap<BindingId, FunctionId>,
+    returns: &HashMap<FunctionId, ValueType>,
+    constraints: &mut HashMap<FunctionId, Vec<Option<ValueType>>>,
+) -> Result<(), String> {
+    for statement in statements {
+        match &statement.kind {
+            StmtKind::Let { binding, value } | StmtKind::Assign { binding, value } => {
+                record_call_parameter_constraints(value, values, bindings, returns, constraints)?;
+                if let Some(ty) = infer_expression_type(value, values, bindings, returns)? {
+                    values.insert(*binding, ty);
+                }
+            }
+            StmtKind::IndexAssign { indices, value, .. } => {
+                for index in indices {
+                    record_call_parameter_constraints(index, values, bindings, returns, constraints)?;
+                }
+                record_call_parameter_constraints(value, values, bindings, returns, constraints)?;
+            }
+            StmtKind::Print(value) | StmtKind::Return(value) => {
+                record_call_parameter_constraints(value, values, bindings, returns, constraints)?;
+            }
+            StmtKind::Block { statements, .. } => {
+                let mut nested = values.clone();
+                record_statement_parameter_constraints(statements, &mut nested, bindings, returns, constraints)?;
+            }
+            StmtKind::If { condition, then_body, else_body, .. } => {
+                record_call_parameter_constraints(condition, values, bindings, returns, constraints)?;
+                let mut yes = values.clone();
+                let mut no = values.clone();
+                record_statement_parameter_constraints(then_body, &mut yes, bindings, returns, constraints)?;
+                record_statement_parameter_constraints(else_body, &mut no, bindings, returns, constraints)?;
+            }
+            StmtKind::While { condition, body, .. } => {
+                record_call_parameter_constraints(condition, values, bindings, returns, constraints)?;
+                let mut nested = values.clone();
+                record_statement_parameter_constraints(body, &mut nested, bindings, returns, constraints)?;
+            }
+            StmtKind::Break | StmtKind::Continue => {}
+        }
+    }
+    Ok(())
+}
+
+fn infer_function_parameter_types(
+    program: &Program,
+    bindings: &HashMap<BindingId, FunctionId>,
+) -> Result<HashMap<FunctionId, Vec<ValueType>>, String> {
+    let mut inferred: HashMap<FunctionId, Vec<Option<ValueType>>> = program.functions.iter()
+        .map(|function| (function.id, vec![None; function.params.len()]))
+        .collect();
+    for _ in 0..=program.functions.len() {
+        let mut constraints = HashMap::new();
+        for function in &program.functions {
+            let mut values = HashMap::new();
+            for (index, parameter) in function.params.iter().enumerate() {
+                if let Some(ty) = inferred[&function.id][index] {
+                    values.insert(*parameter, ty);
+                }
+            }
+            for capture in &function.captures {
+                values.entry(capture.binding).or_insert(ValueType::Number);
+            }
+            record_statement_parameter_constraints(
+                &function.body.statements, &mut values, bindings, &HashMap::new(), &mut constraints
+            )?;
+            if let Some(expression) = &function.body.expression {
+                record_call_parameter_constraints(expression, &values, bindings, &HashMap::new(), &mut constraints)?;
+            }
+        }
+        let mut changed = false;
+        for (function, slots) in constraints {
+            let target = inferred.get_mut(&function)
+                .ok_or_else(|| format!("FunctionId desconocido al inferir parámetros: {}", function.0))?;
+            if target.len() != slots.len() {
+                return Err(format!("Aridad incoherente para FunctionId {}", function.0));
+            }
+            for (index, found) in slots.into_iter().enumerate() {
+                if let Some(found) = found {
+                    if target[index].is_some_and(|previous| previous != found) {
+                        return Err(format!("El parámetro {} de FunctionId {} recibe tipos incompatibles", index, function.0));
+                    }
+                    if target[index].is_none() {
+                        target[index] = Some(found);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed { break; }
+    }
+    Ok(inferred.into_iter().map(|(function, slots)| {
+        (function, slots.into_iter().map(|slot| slot.unwrap_or(ValueType::Number)).collect())
+    }).collect())
+}
+
 fn infer_return_types(
     program: &Program,
     bindings: &HashMap<BindingId, FunctionId>,
+    parameter_types: &HashMap<FunctionId, Vec<ValueType>>,
 ) -> Result<HashMap<FunctionId, ValueType>, String> {
     let mut returns = HashMap::new();
     // Fixed-point iteration resolves forward and recursive references whenever
@@ -924,8 +1078,8 @@ fn infer_return_types(
         let mut changed = false;
         for function in &program.functions {
             let mut values = HashMap::new();
-            for parameter in &function.params {
-                values.insert(*parameter, ValueType::Number);
+            for (index, parameter) in function.params.iter().enumerate() {
+                values.insert(*parameter, parameter_types[&function.id][index]);
             }
             for capture in &function.captures {
                 values.insert(capture.binding, ValueType::Number);
@@ -1193,7 +1347,8 @@ pub fn emit_function_object(
 ) -> Result<(), String> {
     memory::validate_function_activation_plan(program, memory)?;
     let bindings = static_function_bindings(program);
-    let returns = infer_return_types(program, &bindings)?;
+    let parameter_types = infer_function_parameter_types(program, &bindings)?;
+    let returns = infer_return_types(program, &bindings, &parameter_types)?;
     let arities: HashMap<_, _> = program.functions.iter()
         .map(|function| (function.id, function.params.len())).collect();
 

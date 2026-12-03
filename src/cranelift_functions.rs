@@ -650,7 +650,7 @@ fn expression_uses_array_runtime(expression: &Expression) -> bool {
         ExprKind::Ternary { condition, when_true, when_false } =>
             expression_uses_array_runtime(condition) || expression_uses_array_runtime(when_true) || expression_uses_array_runtime(when_false),
         ExprKind::Map(_) => true,
-        ExprKind::BuiltinCall { builtin: Builtin::IoReadLine, .. } => true,
+        ExprKind::Builtin(Builtin::IoReadLine) | ExprKind::BuiltinCall { builtin: Builtin::IoReadLine, .. } => true,
         ExprKind::BuiltinCall { args, .. } | ExprKind::Call { args, .. } =>
             args.iter().any(expression_uses_array_runtime),
         _ => false,
@@ -773,6 +773,7 @@ fn infer_expression_type(
         ExprKind::Number(_) => return Err("NaN e infinito no están soportados en funciones Cranelift".into()),
         ExprKind::Bool(_) => Some(ValueType::Bool),
         ExprKind::String(_) => Some(ValueType::String),
+        ExprKind::Builtin(Builtin::IoReadLine) => Some(ValueType::String),
         ExprKind::BuiltinCall { builtin: Builtin::IoReadLine, args } => {
             if !args.is_empty() { return Err(format!("io_read_line() esperaba 0 argumentos y recibió {}", args.len())); }
             Some(ValueType::String)
@@ -1407,11 +1408,7 @@ fn lower_expression_with_calls(
             builder.seal_block(merge_block);
             Ok(TypedValue { value: result, ty: yes_type })
         }
-        ExprKind::Builtin(builtin) => Err(format!("Builtin {:?} requiere llamada explícita", builtin)),
-        ExprKind::BuiltinCall { builtin: Builtin::IoReadLine, args } => {
-            if !args.is_empty() {
-                return Err(format!("io_read_line() esperaba 0 argumentos y recibió {}", args.len()));
-            }
+        ExprKind::Builtin(Builtin::IoReadLine) => {
             let helpers = runtime_helpers.ok_or_else(|| "Runtime Cranelift de io_read_line no declarado".to_string())?;
             let slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
             let output = builder.ins().stack_addr(pointer_type, slot, 0);
@@ -1426,6 +1423,7 @@ fn lower_expression_with_calls(
             record_runtime_status(builder, runtime_context, status, helpers);
             Ok(TypedValue { value: output, ty: ValueType::String })
         }
+        ExprKind::Builtin(builtin) => Err(format!("Builtin {:?} no soportado por Cranelift", builtin)),
         ExprKind::BuiltinCall { builtin, .. } => Err(format!(
             "Builtin {:?} todavía no está soportado por Cranelift",
             builtin

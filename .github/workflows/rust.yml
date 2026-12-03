@@ -36,6 +36,7 @@ jobs:
           test -f "$runtime"
           nm -D "$runtime" | grep -q ' T hl_cranelift_value_truthy'
           nm -D "$runtime" | grep -q ' T hl_cranelift_context_record_error'
+          nm -D "$runtime" | grep -q ' T hl_cranelift_io_read_line'
           nm -D "$runtime" | grep -q ' T hl_cranelift_number_add'
           nm -D "$runtime" | grep -q ' T hl_cranelift_array_new'
           nm -D "$runtime" | grep -q ' T hl_cranelift_array_len'

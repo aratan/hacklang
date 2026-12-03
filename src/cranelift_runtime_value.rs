@@ -292,6 +292,25 @@ pub extern "C" fn hl_cranelift_context_consume_step(
     HL_RUNTIME_OK
 }
 
+/// Record a failure returned by a helper inside generated code.
+///
+/// Generated functions keep their scalar return ABI for this experimental phase;
+/// this sticky context error lets the outer invocation observe failures without
+/// confusing a fallback scalar with a successful result.
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_context_record_error(
+    context: *mut HlCraneliftContext,
+    error_code: i32,
+) -> i32 {
+    if context.is_null() { return HL_RUNTIME_NULL_POINTER; }
+    if error_code == HL_RUNTIME_OK { return HL_RUNTIME_OK; }
+    let context = unsafe { &mut *context };
+    if context.error_code == HL_RUNTIME_OK {
+        context.set_error(error_code, b"runtime helper failed in generated function");
+    }
+    context.error_code
+}
+
 /// Copy the last diagnostic into caller storage. On failure, output slots stay
 /// unchanged. The buffer must have room for the bytes plus a trailing NUL.
 #[unsafe(no_mangle)]

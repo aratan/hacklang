@@ -314,7 +314,7 @@ jobs:
           rust_lld="$(rustc --print sysroot)/lib/rustlib/$host/bin/rust-lld"
           test -x "$rust_lld"
           packages="$(dpkg-query -W -f='${binary:Package}\n' 2>/dev/null | grep -E '^(gcc|g\\+\\+|clang)(-[0-9]+)?
-          for compiler in cc gcc g++ c++ clang; do
+          for compiler in cc gcc g++ c++ clang clang++; do
             if command -v "$compiler" >/dev/null 2>&1 && test -x "$(command -v "$compiler")"; then
               echo "C compiler still available: $compiler ($(command -v "$compiler"))" >&2
               exit 1

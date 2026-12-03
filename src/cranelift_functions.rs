@@ -1,5 +1,7 @@
 //! Isolated Cranelift lowering for numeric/boolean functions and non-escaping
-//! lexical closures. Captured bindings use shared activation-local stack cells;
+//! lexical closures. Every generated function receives a hidden runtime-context
+//! pointer before capture cells and user parameters. Captured bindings use shared
+//! activation-local stack cells;
 //! closures cannot escape their creating activation in this first increment.
 //! This remains isolated from `hl build` and the product C backend.
 
@@ -16,6 +18,623 @@ use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{default_libcall_names, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
+
+
+#[derive(Clone, Copy)]
+struct RuntimeFunctionRefs {
+    array_new: cranelift_codegen::ir::FuncRef,
+    array_clone: cranelift_codegen::ir::FuncRef,
+    array_len: cranelift_codegen::ir::FuncRef,
+    array_get: cranelift_codegen::ir::FuncRef,
+    array_set: cranelift_codegen::ir::FuncRef,
+    string_new: cranelift_codegen::ir::FuncRef,
+    string_len: cranelift_codegen::ir::FuncRef,
+    string_index: cranelift_codegen::ir::FuncRef,
+    map_new: cranelift_codegen::ir::FuncRef,
+    map_clone: cranelift_codegen::ir::FuncRef,
+    map_len: cranelift_codegen::ir::FuncRef,
+    map_get: cranelift_codegen::ir::FuncRef,
+    map_set: cranelift_codegen::ir::FuncRef,
+    record_error: cranelift_codegen::ir::FuncRef,
+}
+
+fn record_runtime_status(
+    builder: &mut FunctionBuilder<'_>,
+    runtime_context: cranelift_codegen::ir::Value,
+    status: cranelift_codegen::ir::Value,
+    helpers: &RuntimeFunctionRefs,
+) {
+    // The context keeps the first failure. Calling this on success is harmless.
+    builder.ins().call(helpers.record_error, &[runtime_context, status]);
+}
+
+fn lower_array_literal(
+    builder: &mut FunctionBuilder<'_>,
+    runtime_context: cranelift_codegen::ir::Value,
+    items: &[Expression],
+    helpers: &RuntimeFunctionRefs,
+    pointer_type: cranelift_codegen::ir::Type,
+) -> Result<TypedValue, String> {
+    let mut literals = Vec::with_capacity(items.len());
+    let mut element_type = None;
+    for item in items {
+        let (tag, payload, ty) = match &item.kind {
+            ExprKind::Number(value) if value.is_finite() => (1u32, value.to_bits(), ValueType::Number),
+            ExprKind::Number(_) => return Err("NaN e infinito no están soportados en arrays Cranelift".into()),
+            ExprKind::Bool(value) => (2u32, u64::from(*value), ValueType::Bool),
+            _ => return Err("Los arrays locales Cranelift admiten inicialmente literales number/bool".into()),
+        };
+        if element_type.is_some_and(|previous| previous != ty) {
+            return Err("Los arrays locales Cranelift deben ser homogéneos".into());
+        }
+        element_type = Some(ty);
+        literals.push((tag, payload));
+    }
+    let array_type = match element_type.unwrap_or(ValueType::Number) {
+        ValueType::Number => ValueType::ArrayNumber,
+        ValueType::Bool => ValueType::ArrayBool,
+        _ => unreachable!(),
+    };
+
+    let output_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+    let output = builder.ins().stack_addr(pointer_type, output_slot, 0);
+    let init_tag = builder.ins().iconst(types::I32, 4);
+    builder.ins().store(MemFlagsData::new(), init_tag, output, 0);
+    let init_flags = builder.ins().iconst(types::I32, 0);
+    builder.ins().store(MemFlagsData::new(), init_flags, output, 4);
+    let init_payload = builder.ins().iconst(types::I64, 0);
+    builder.ins().store(MemFlagsData::new(), init_payload, output, 8);
+
+    let items_pointer = if literals.is_empty() {
+        builder.ins().iconst(pointer_type, 0)
+    } else {
+        let byte_count = literals.len().checked_mul(16).and_then(|n| u32::try_from(n).ok())
+            .ok_or("Array literal demasiado grande")?;
+        let items_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, byte_count, 3));
+        let base = builder.ins().stack_addr(pointer_type, items_slot, 0);
+        for (index, (tag, payload)) in literals.iter().enumerate() {
+            let offset = i32::try_from(index.checked_mul(16).ok_or("Array literal demasiado grande")?)
+                .map_err(|_| "Array literal demasiado grande")?;
+            let tag_value = builder.ins().iconst(types::I32, i64::from(*tag));
+            let flags_value = builder.ins().iconst(types::I32, 0);
+            let payload_value = builder.ins().iconst(types::I64, *payload as i64);
+            builder.ins().store(MemFlagsData::new(), tag_value, base, offset);
+            builder.ins().store(MemFlagsData::new(), flags_value, base, offset + 4);
+            builder.ins().store(MemFlagsData::new(), payload_value, base, offset + 8);
+        }
+        base
+    };
+    let length = builder.ins().iconst(pointer_type, literals.len() as i64);
+    let call = builder.ins().call(helpers.array_new, &[runtime_context, items_pointer, length, output]);
+    let status = builder.inst_results(call)[0];
+    record_runtime_status(builder, runtime_context, status, helpers);
+    Ok(TypedValue { value: output, ty: array_type })
+}
+
+fn clone_array_value(
+    builder: &mut FunctionBuilder<'_>,
+    runtime_context: cranelift_codegen::ir::Value,
+    source: cranelift_codegen::ir::Value,
+    ty: ValueType,
+    helpers: &RuntimeFunctionRefs,
+    pointer_type: cranelift_codegen::ir::Type,
+) -> TypedValue {
+    let output_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+    let output = builder.ins().stack_addr(pointer_type, output_slot, 0);
+    let init_tag = builder.ins().iconst(types::I32, 4);
+    builder.ins().store(MemFlagsData::new(), init_tag, output, 0);
+    let init_flags = builder.ins().iconst(types::I32, 0);
+    builder.ins().store(MemFlagsData::new(), init_flags, output, 4);
+    let init_payload = builder.ins().iconst(types::I64, 0);
+    builder.ins().store(MemFlagsData::new(), init_payload, output, 8);
+    let call = builder.ins().call(helpers.array_clone, &[runtime_context, source, output]);
+    let status = builder.inst_results(call)[0];
+    record_runtime_status(builder, runtime_context, status, helpers);
+    TypedValue { value: output, ty }
+}
+
+fn lower_array_length(
+    builder: &mut FunctionBuilder<'_>,
+    runtime_context: cranelift_codegen::ir::Value,
+    array: TypedValue,
+    helpers: &RuntimeFunctionRefs,
+    pointer_type: cranelift_codegen::ir::Type,
+) -> Result<TypedValue, String> {
+    if !matches!(array.ty, ValueType::ArrayNumber | ValueType::ArrayBool) {
+        return Err("len() requiere un array local number/bool".into());
+    }
+    let length_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let length_pointer = builder.ins().stack_addr(pointer_type, length_slot, 0);
+    let zero_length = builder.ins().iconst(pointer_type, 0);
+    builder.ins().store(MemFlagsData::new(), zero_length, length_pointer, 0);
+    let call = builder.ins().call(helpers.array_len, &[runtime_context, array.value, length_pointer]);
+    let status = builder.inst_results(call)[0];
+    record_runtime_status(builder, runtime_context, status, helpers);
+    let length = builder.ins().load(pointer_type, MemFlagsData::new(), length_pointer, 0);
+    let value = builder.ins().fcvt_from_uint(types::F64, length);
+    Ok(TypedValue { value, ty: ValueType::Number })
+}
+
+fn lower_array_index(
+    builder: &mut FunctionBuilder<'_>,
+    runtime_context: cranelift_codegen::ir::Value,
+    array: TypedValue,
+    index: TypedValue,
+    helpers: &RuntimeFunctionRefs,
+    pointer_type: cranelift_codegen::ir::Type,
+) -> Result<TypedValue, String> {
+    let result_type = match array.ty {
+        ValueType::ArrayNumber => ValueType::Number,
+        ValueType::ArrayBool => ValueType::Bool,
+        _ => return Err("La indexación requiere un array local number/bool".into()),
+    };
+    if index.ty != ValueType::Number {
+        return Err("El índice Cranelift debe ser number".into());
+    }
+    let index_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+    let index_pointer = builder.ins().stack_addr(pointer_type, index_slot, 0);
+    let index_tag = builder.ins().iconst(types::I32, 1);
+    builder.ins().store(MemFlagsData::new(), index_tag, index_pointer, 0);
+    let index_flags = builder.ins().iconst(types::I32, 0);
+    builder.ins().store(MemFlagsData::new(), index_flags, index_pointer, 4);
+    let index_bits = builder.ins().bitcast(types::I64, MemFlagsData::new(), index.value);
+    builder.ins().store(MemFlagsData::new(), index_bits, index_pointer, 8);
+
+    let output_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+    let output = builder.ins().stack_addr(pointer_type, output_slot, 0);
+    let tag = if result_type == ValueType::Number { 1 } else { 2 };
+    let output_tag = builder.ins().iconst(types::I32, tag);
+    builder.ins().store(MemFlagsData::new(), output_tag, output, 0);
+    let init_flags = builder.ins().iconst(types::I32, 0);
+    builder.ins().store(MemFlagsData::new(), init_flags, output, 4);
+    let init_payload = builder.ins().iconst(types::I64, 0);
+    builder.ins().store(MemFlagsData::new(), init_payload, output, 8);
+    let call = builder.ins().call(helpers.array_get, &[runtime_context, array.value, index_pointer, output]);
+    let status = builder.inst_results(call)[0];
+    record_runtime_status(builder, runtime_context, status, helpers);
+    let payload = builder.ins().load(types::I64, MemFlagsData::new(), output, 8);
+    let value = match result_type {
+        ValueType::Number => builder.ins().bitcast(types::F64, MemFlagsData::new(), payload),
+        ValueType::Bool => builder.ins().ireduce(types::I8, payload),
+        _ => unreachable!(),
+    };
+    Ok(TypedValue { value, ty: result_type })
+}
+
+
+
+fn lower_string_literal(
+    builder: &mut FunctionBuilder<'_>,
+    runtime_context: cranelift_codegen::ir::Value,
+    value: &str,
+    helpers: &RuntimeFunctionRefs,
+    pointer_type: cranelift_codegen::ir::Type,
+) -> Result<TypedValue, String> {
+    let bytes = value.as_bytes();
+    let output_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+    let output = builder.ins().stack_addr(pointer_type, output_slot, 0);
+    let tag = builder.ins().iconst(types::I32, 3);
+    builder.ins().store(MemFlagsData::new(), tag, output, 0);
+    let flags = builder.ins().iconst(types::I32, 0);
+    builder.ins().store(MemFlagsData::new(), flags, output, 4);
+    let payload = builder.ins().iconst(types::I64, 0);
+    builder.ins().store(MemFlagsData::new(), payload, output, 8);
+    let bytes_pointer = if bytes.is_empty() {
+        builder.ins().iconst(pointer_type, 0)
+    } else {
+        let size = u32::try_from(bytes.len()).map_err(|_| "String literal demasiado grande")?;
+        let bytes_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, size, 3));
+        let base = builder.ins().stack_addr(pointer_type, bytes_slot, 0);
+        for (index, byte) in bytes.iter().enumerate() {
+            let offset = i32::try_from(index).map_err(|_| "String literal demasiado grande")?;
+            let value = builder.ins().iconst(types::I8, i64::from(*byte));
+            builder.ins().store(MemFlagsData::new(), value, base, offset);
+        }
+        base
+    };
+    let length = builder.ins().iconst(pointer_type, bytes.len() as i64);
+    let call = builder.ins().call(helpers.string_new, &[runtime_context, bytes_pointer, length, output]);
+    let status = builder.inst_results(call)[0];
+    record_runtime_status(builder, runtime_context, status, helpers);
+    Ok(TypedValue { value: output, ty: ValueType::String })
+}
+
+fn lower_string_length(
+    builder: &mut FunctionBuilder<'_>,
+    runtime_context: cranelift_codegen::ir::Value,
+    string: TypedValue,
+    helpers: &RuntimeFunctionRefs,
+    pointer_type: cranelift_codegen::ir::Type,
+) -> Result<TypedValue, String> {
+    if string.ty != ValueType::String {
+        return Err("len() requiere un string local".into());
+    }
+    let length_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let length_pointer = builder.ins().stack_addr(pointer_type, length_slot, 0);
+    let zero = builder.ins().iconst(pointer_type, 0);
+    builder.ins().store(MemFlagsData::new(), zero, length_pointer, 0);
+    let call = builder.ins().call(helpers.string_len, &[runtime_context, string.value, length_pointer]);
+    let status = builder.inst_results(call)[0];
+    record_runtime_status(builder, runtime_context, status, helpers);
+    let length = builder.ins().load(pointer_type, MemFlagsData::new(), length_pointer, 0);
+    let value = builder.ins().fcvt_from_uint(types::F64, length);
+    Ok(TypedValue { value, ty: ValueType::Number })
+}
+
+fn lower_string_index(
+    builder: &mut FunctionBuilder<'_>,
+    runtime_context: cranelift_codegen::ir::Value,
+    string: TypedValue,
+    index: TypedValue,
+    helpers: &RuntimeFunctionRefs,
+    pointer_type: cranelift_codegen::ir::Type,
+) -> Result<TypedValue, String> {
+    if string.ty != ValueType::String || index.ty != ValueType::Number {
+        return Err("La indexación de string requiere un string y un índice number".into());
+    }
+    let index_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+    let index_pointer = builder.ins().stack_addr(pointer_type, index_slot, 0);
+    let index_tag = builder.ins().iconst(types::I32, 1);
+    builder.ins().store(MemFlagsData::new(), index_tag, index_pointer, 0);
+    let index_flags = builder.ins().iconst(types::I32, 0);
+    builder.ins().store(MemFlagsData::new(), index_flags, index_pointer, 4);
+    let index_bits = builder.ins().bitcast(types::I64, MemFlagsData::new(), index.value);
+    builder.ins().store(MemFlagsData::new(), index_bits, index_pointer, 8);
+
+    let output_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+    let output = builder.ins().stack_addr(pointer_type, output_slot, 0);
+    let tag = builder.ins().iconst(types::I32, 3);
+    builder.ins().store(MemFlagsData::new(), tag, output, 0);
+    let flags = builder.ins().iconst(types::I32, 0);
+    builder.ins().store(MemFlagsData::new(), flags, output, 4);
+    let payload = builder.ins().iconst(types::I64, 0);
+    builder.ins().store(MemFlagsData::new(), payload, output, 8);
+    let call = builder.ins().call(helpers.string_index, &[runtime_context, string.value, index_pointer, output]);
+    let status = builder.inst_results(call)[0];
+    record_runtime_status(builder, runtime_context, status, helpers);
+    Ok(TypedValue { value: output, ty: ValueType::String })
+}
+
+
+fn write_typed_value(
+    builder: &mut FunctionBuilder<'_>,
+    destination: cranelift_codegen::ir::Value,
+    value: TypedValue,
+    pointer_type: cranelift_codegen::ir::Type,
+) -> Result<(), String> {
+    let (tag, payload) = match value.ty {
+        ValueType::Number => (1i64, builder.ins().bitcast(types::I64, MemFlagsData::new(), value.value)),
+        ValueType::Bool => (2i64, builder.ins().uextend(types::I64, value.value)),
+        ValueType::String => {
+            for (offset, ty) in [(0, types::I32), (4, types::I32), (8, types::I64)] {
+                let part = builder.ins().load(ty, MemFlagsData::new(), value.value, offset);
+                builder.ins().store(MemFlagsData::new(), part, destination, offset);
+            }
+            return Ok(());
+        }
+        _ => return Err("Las claves/valores de mapa Cranelift deben ser number/bool/string".into()),
+    };
+    let tag_value = builder.ins().iconst(types::I32, tag);
+    builder.ins().store(MemFlagsData::new(), tag_value, destination, 0);
+    let flags = builder.ins().iconst(types::I32, 0);
+    builder.ins().store(MemFlagsData::new(), flags, destination, 4);
+    builder.ins().store(MemFlagsData::new(), payload, destination, 8);
+    let _ = pointer_type;
+    Ok(())
+}
+
+fn write_map_literal_value(
+    builder: &mut FunctionBuilder<'_>,
+    runtime_context: cranelift_codegen::ir::Value,
+    expression: &Expression,
+    destination: cranelift_codegen::ir::Value,
+    helpers: &RuntimeFunctionRefs,
+    pointer_type: cranelift_codegen::ir::Type,
+) -> Result<(), String> {
+    match &expression.kind {
+        ExprKind::Number(value) if value.is_finite() => {
+            let tag = builder.ins().iconst(types::I32, 1);
+            let flags = builder.ins().iconst(types::I32, 0);
+            let payload = builder.ins().iconst(types::I64, value.to_bits() as i64);
+            builder.ins().store(MemFlagsData::new(), tag, destination, 0);
+            builder.ins().store(MemFlagsData::new(), flags, destination, 4);
+            builder.ins().store(MemFlagsData::new(), payload, destination, 8);
+            Ok(())
+        }
+        ExprKind::Bool(value) => {
+            let tag = builder.ins().iconst(types::I32, 2);
+            let flags = builder.ins().iconst(types::I32, 0);
+            let payload = builder.ins().iconst(types::I64, i64::from(*value));
+            builder.ins().store(MemFlagsData::new(), tag, destination, 0);
+            builder.ins().store(MemFlagsData::new(), flags, destination, 4);
+            builder.ins().store(MemFlagsData::new(), payload, destination, 8);
+            Ok(())
+        }
+        ExprKind::String(value) => {
+            let lowered = lower_string_literal(builder, runtime_context, value, helpers, pointer_type)?;
+            write_typed_value(builder, destination, lowered, pointer_type)
+        }
+        _ => Err("Los mapas locales Cranelift admiten claves y valores literales number/bool/string".into()),
+    }
+}
+
+fn lower_map_literal(
+    builder: &mut FunctionBuilder<'_>,
+    runtime_context: cranelift_codegen::ir::Value,
+    entries: &[(Expression, Expression)],
+    helpers: &RuntimeFunctionRefs,
+    pointer_type: cranelift_codegen::ir::Type,
+) -> Result<TypedValue, String> {
+    let value_type = match entries.first().map(|(_, value)| &value.kind) {
+        Some(ExprKind::Bool(_)) => ValueType::MapBool,
+        Some(ExprKind::String(_)) => ValueType::MapString,
+        _ => ValueType::MapNumber,
+    };
+    let output_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+    let output = builder.ins().stack_addr(pointer_type, output_slot, 0);
+    let tag = builder.ins().iconst(types::I32, 5);
+    builder.ins().store(MemFlagsData::new(), tag, output, 0);
+    let flags = builder.ins().iconst(types::I32, 0);
+    builder.ins().store(MemFlagsData::new(), flags, output, 4);
+    let payload = builder.ins().iconst(types::I64, 0);
+    builder.ins().store(MemFlagsData::new(), payload, output, 8);
+
+    let entries_pointer = if entries.is_empty() {
+        builder.ins().iconst(pointer_type, 0)
+    } else {
+        let bytes = entries.len().checked_mul(32).and_then(|n| u32::try_from(n).ok())
+            .ok_or("Map literal demasiado grande")?;
+        let entries_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, bytes, 3));
+        for (index, (key, value)) in entries.iter().enumerate() {
+            let offset = i32::try_from(index.checked_mul(32).ok_or("Map literal demasiado grande")?)
+                .map_err(|_| "Map literal demasiado grande")?;
+            let key_pointer = builder.ins().stack_addr(pointer_type, entries_slot, offset);
+            let value_pointer = builder.ins().stack_addr(pointer_type, entries_slot, offset + 16);
+            write_map_literal_value(builder, runtime_context, key, key_pointer, helpers, pointer_type)?;
+            write_map_literal_value(builder, runtime_context, value, value_pointer, helpers, pointer_type)?;
+        }
+        builder.ins().stack_addr(pointer_type, entries_slot, 0)
+    };
+    let length = builder.ins().iconst(pointer_type, entries.len() as i64);
+    let call = builder.ins().call(helpers.map_new, &[runtime_context, entries_pointer, length, output]);
+    let status = builder.inst_results(call)[0];
+    record_runtime_status(builder, runtime_context, status, helpers);
+    Ok(TypedValue { value: output, ty: value_type })
+}
+
+fn clone_map_value(
+    builder: &mut FunctionBuilder<'_>,
+    runtime_context: cranelift_codegen::ir::Value,
+    source: cranelift_codegen::ir::Value,
+    ty: ValueType,
+    helpers: &RuntimeFunctionRefs,
+    pointer_type: cranelift_codegen::ir::Type,
+) -> TypedValue {
+    let output_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+    let output = builder.ins().stack_addr(pointer_type, output_slot, 0);
+    let tag = builder.ins().iconst(types::I32, 5);
+    builder.ins().store(MemFlagsData::new(), tag, output, 0);
+    let flags = builder.ins().iconst(types::I32, 0);
+    builder.ins().store(MemFlagsData::new(), flags, output, 4);
+    let payload = builder.ins().iconst(types::I64, 0);
+    builder.ins().store(MemFlagsData::new(), payload, output, 8);
+    let call = builder.ins().call(helpers.map_clone, &[runtime_context, source, output]);
+    let status = builder.inst_results(call)[0];
+    record_runtime_status(builder, runtime_context, status, helpers);
+    TypedValue { value: output, ty }
+}
+
+fn lower_map_length(
+    builder: &mut FunctionBuilder<'_>,
+    runtime_context: cranelift_codegen::ir::Value,
+    map: TypedValue,
+    helpers: &RuntimeFunctionRefs,
+    pointer_type: cranelift_codegen::ir::Type,
+) -> Result<TypedValue, String> {
+    if !matches!(map.ty, ValueType::MapNumber | ValueType::MapBool | ValueType::MapString) {
+        return Err("len() requiere un mapa local".into());
+    }
+    let slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let output = builder.ins().stack_addr(pointer_type, slot, 0);
+    let zero = builder.ins().iconst(pointer_type, 0);
+    builder.ins().store(MemFlagsData::new(), zero, output, 0);
+    let call = builder.ins().call(helpers.map_len, &[runtime_context, map.value, output]);
+    let status = builder.inst_results(call)[0];
+    record_runtime_status(builder, runtime_context, status, helpers);
+    let length = builder.ins().load(pointer_type, MemFlagsData::new(), output, 0);
+    let value = builder.ins().fcvt_from_uint(types::F64, length);
+    Ok(TypedValue { value, ty: ValueType::Number })
+}
+
+fn lower_map_index(
+    builder: &mut FunctionBuilder<'_>,
+    runtime_context: cranelift_codegen::ir::Value,
+    map: TypedValue,
+    key: TypedValue,
+    helpers: &RuntimeFunctionRefs,
+    pointer_type: cranelift_codegen::ir::Type,
+) -> Result<TypedValue, String> {
+    let result_type = match map.ty {
+        ValueType::MapNumber => ValueType::Number,
+        ValueType::MapBool => ValueType::Bool,
+        ValueType::MapString => ValueType::String,
+        _ => return Err("La indexación requiere un mapa local".into()),
+    };
+    let key_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+    let key_pointer = builder.ins().stack_addr(pointer_type, key_slot, 0);
+    write_typed_value(builder, key_pointer, key, pointer_type)?;
+    let output_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+    let output = builder.ins().stack_addr(pointer_type, output_slot, 0);
+    let tag = match result_type { ValueType::Number => 1, ValueType::Bool => 2, ValueType::String => 3, _ => unreachable!() };
+    let tag_value = builder.ins().iconst(types::I32, tag);
+    builder.ins().store(MemFlagsData::new(), tag_value, output, 0);
+    let flags = builder.ins().iconst(types::I32, 0);
+    builder.ins().store(MemFlagsData::new(), flags, output, 4);
+    let payload = builder.ins().iconst(types::I64, 0);
+    builder.ins().store(MemFlagsData::new(), payload, output, 8);
+    let call = builder.ins().call(helpers.map_get, &[runtime_context, map.value, key_pointer, output]);
+    let status = builder.inst_results(call)[0];
+    record_runtime_status(builder, runtime_context, status, helpers);
+    if result_type == ValueType::String {
+        return Ok(TypedValue { value: output, ty: result_type });
+    }
+    let payload = builder.ins().load(types::I64, MemFlagsData::new(), output, 8);
+    let value = match result_type {
+        ValueType::Number => builder.ins().bitcast(types::F64, MemFlagsData::new(), payload),
+        ValueType::Bool => builder.ins().ireduce(types::I8, payload),
+        _ => unreachable!(),
+    };
+    Ok(TypedValue { value, ty: result_type })
+}
+
+
+fn lower_index_assignment(
+    builder: &mut FunctionBuilder<'_>,
+    runtime_context: cranelift_codegen::ir::Value,
+    binding: BindingId,
+    indices: &[Expression],
+    value_expression: &Expression,
+    values: &Values,
+    bindings: &HashMap<BindingId, FunctionId>,
+    returns: &HashMap<FunctionId, ValueType>,
+    parameter_types: &HashMap<FunctionId, Vec<ValueType>>,
+    function_refs: &HashMap<FunctionId, cranelift_codegen::ir::FuncRef>,
+    arities: &HashMap<FunctionId, usize>,
+    cell_ptrs: &HashMap<BindingId, cranelift_codegen::ir::Value>,
+    function_captures: &HashMap<FunctionId, Vec<BindingId>>,
+    helpers: &RuntimeFunctionRefs,
+    pointer_type: cranelift_codegen::ir::Type,
+) -> Result<(), String> {
+    if indices.len() != 1 {
+        return Err("IndexAssign Cranelift admite exactamente un índice".into());
+    }
+    let aggregate = values.get(&binding).copied()
+        .ok_or_else(|| format!("Binding agregado no inicializado: {}", binding.0))?;
+    let index = lower_expression_with_calls(
+        builder, runtime_context, &indices[0], values, bindings, returns, parameter_types, function_refs,
+        arities, cell_ptrs, function_captures, Some(helpers), pointer_type
+    )?;
+    let value = lower_expression_with_calls(
+        builder, runtime_context, value_expression, values, bindings, returns, parameter_types, function_refs,
+        arities, cell_ptrs, function_captures, Some(helpers), pointer_type
+    )?;
+
+    let helper = match aggregate.ty {
+        ValueType::ArrayNumber => {
+            if index.ty != ValueType::Number || value.ty != ValueType::Number {
+                return Err("Array number requiere índice y valor number".into());
+            }
+            helpers.array_set
+        }
+        ValueType::ArrayBool => {
+            if index.ty != ValueType::Number || value.ty != ValueType::Bool {
+                return Err("Array bool requiere índice number y valor bool".into());
+            }
+            helpers.array_set
+        }
+        ValueType::MapNumber => {
+            if !matches!(index.ty, ValueType::Number | ValueType::Bool | ValueType::String) || value.ty != ValueType::Number {
+                return Err("Map number requiere clave number/bool/string y valor number".into());
+            }
+            helpers.map_set
+        }
+        ValueType::MapBool => {
+            if !matches!(index.ty, ValueType::Number | ValueType::Bool | ValueType::String) || value.ty != ValueType::Bool {
+                return Err("Map bool requiere clave number/bool/string y valor bool".into());
+            }
+            helpers.map_set
+        }
+        ValueType::MapString => {
+            if !matches!(index.ty, ValueType::Number | ValueType::Bool | ValueType::String) || value.ty != ValueType::String {
+                return Err("Map string requiere clave number/bool/string y valor string".into());
+            }
+            helpers.map_set
+        }
+        ValueType::String => return Err("Los strings Cranelift son inmutables".into()),
+        _ => return Err("IndexAssign requiere un array o mapa local".into()),
+    };
+
+    let index_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+    let index_pointer = builder.ins().stack_addr(pointer_type, index_slot, 0);
+    write_typed_value(builder, index_pointer, index, pointer_type)?;
+    let value_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+    let value_pointer = builder.ins().stack_addr(pointer_type, value_slot, 0);
+    write_typed_value(builder, value_pointer, value, pointer_type)?;
+    let call = builder.ins().call(helper, &[runtime_context, aggregate.value, index_pointer, value_pointer]);
+    let status = builder.inst_results(call)[0];
+    record_runtime_status(builder, runtime_context, status, helpers);
+    Ok(())
+}
+
+
+fn emit_function_return(
+    builder: &mut FunctionBuilder<'_>,
+    value: TypedValue,
+    expected_type: ValueType,
+    output_pointer: Option<cranelift_codegen::ir::Value>,
+) -> Result<(), String> {
+    if value.ty != expected_type {
+        return Err("El valor devuelto no coincide con el tipo inferido de la función".into());
+    }
+    let result = if matches!(expected_type,
+        ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String |
+        ValueType::MapNumber | ValueType::MapBool | ValueType::MapString
+    ) {
+        let output = output_pointer.ok_or_else(|| "Falta el out-slot oculto para retorno agregado".to_string())?;
+        // Aggregate expressions already have value-copy semantics: Read clones arrays/maps,
+        // literals and calls create fresh handles, and strings are immutable.
+        for (offset, ty) in [(0, types::I32), (4, types::I32), (8, types::I64)] {
+            let part = builder.ins().load(ty, MemFlagsData::new(), value.value, offset);
+            builder.ins().store(MemFlagsData::new(), part, output, offset);
+        }
+        builder.ins().f64const(0.0)
+    } else {
+        match expected_type {
+            ValueType::Number => value.value,
+            ValueType::Bool => {
+                let truth = builder.ins().icmp_imm_u(
+                    cranelift_codegen::ir::condcodes::IntCC::NotEqual,
+                    value.value,
+                    0,
+                );
+                let yes = builder.ins().f64const(1.0);
+                let no = builder.ins().f64const(0.0);
+                builder.ins().select(truth, yes, no)
+            }
+            _ => return Err("Tipo de retorno Cranelift no soportado".into()),
+        }
+    };
+    builder.ins().return_(&[result]);
+    Ok(())
+}
+
+fn expression_uses_array_runtime(expression: &Expression) -> bool {
+    match &expression.kind {
+        ExprKind::Array(_) | ExprKind::String(_) | ExprKind::Length(_) | ExprKind::Index { .. } => true,
+        ExprKind::Binary { left, right, .. } => expression_uses_array_runtime(left) || expression_uses_array_runtime(right),
+        ExprKind::Ternary { condition, when_true, when_false } =>
+            expression_uses_array_runtime(condition) || expression_uses_array_runtime(when_true) || expression_uses_array_runtime(when_false),
+        ExprKind::Map(_) => true,
+        ExprKind::BuiltinCall { args, .. } | ExprKind::Call { args, .. } =>
+            args.iter().any(expression_uses_array_runtime),
+        _ => false,
+    }
+}
+
+fn statements_use_array_runtime(statements: &[Statement]) -> bool {
+    statements.iter().any(|statement| match &statement.kind {
+        StmtKind::Let { value, .. } | StmtKind::Assign { value, .. } | StmtKind::Print(value) | StmtKind::Return(value) =>
+            expression_uses_array_runtime(value),
+        StmtKind::IndexAssign { indices, value, .. } =>
+            indices.iter().any(expression_uses_array_runtime) || expression_uses_array_runtime(value),
+        StmtKind::Block { statements, .. } => statements_use_array_runtime(statements),
+        StmtKind::If { condition, then_body, else_body, .. } =>
+            expression_uses_array_runtime(condition) || statements_use_array_runtime(then_body) || statements_use_array_runtime(else_body),
+        StmtKind::While { condition, body, .. } =>
+            expression_uses_array_runtime(condition) || statements_use_array_runtime(body),
+        StmtKind::Break | StmtKind::Continue => false,
+    })
+}
 
 fn collect_assigned(statements: &[Statement], assigned: &mut HashSet<BindingId>) {
     for statement in statements {
@@ -102,9 +721,103 @@ fn infer_expression_type(
     returns: &HashMap<FunctionId, ValueType>,
 ) -> Result<Option<ValueType>, String> {
     Ok(match &expression.kind {
+        ExprKind::Read(binding) => values.get(binding).copied(),
         ExprKind::Number(value) if value.is_finite() => Some(ValueType::Number),
         ExprKind::Number(_) => return Err("NaN e infinito no están soportados en funciones Cranelift".into()),
         ExprKind::Bool(_) => Some(ValueType::Bool),
+        ExprKind::String(_) => Some(ValueType::String),
+        ExprKind::Map(entries) => {
+            let mut value_type = None;
+            for (key, value) in entries {
+                match &key.kind {
+                    ExprKind::Number(number) if number.is_finite() => {},
+                    ExprKind::Bool(_) | ExprKind::String(_) => {},
+                    ExprKind::Number(_) => return Err("NaN e infinito no están soportados como claves de mapa Cranelift".into()),
+                    _ => return Err("Las claves de mapa Cranelift deben ser literales number/bool/string".into()),
+                }
+                let item_type = match &value.kind {
+                    ExprKind::Number(number) if number.is_finite() => ValueType::Number,
+                    ExprKind::Number(_) => return Err("NaN e infinito no están soportados en mapas Cranelift".into()),
+                    ExprKind::Bool(_) => ValueType::Bool,
+                    ExprKind::String(_) => ValueType::String,
+                    _ => return Err("Los valores de mapa Cranelift deben ser literales homogéneos number/bool/string".into()),
+                };
+                if value_type.is_some_and(|previous| previous != item_type) {
+                    return Err("Los valores de un mapa local Cranelift deben ser homogéneos".into());
+                }
+                value_type = Some(item_type);
+            }
+            Some(match value_type.unwrap_or(ValueType::Number) {
+                ValueType::Number => ValueType::MapNumber,
+                ValueType::Bool => ValueType::MapBool,
+                ValueType::String => ValueType::MapString,
+                _ => unreachable!(),
+            })
+        }
+        ExprKind::Array(items) => {
+            let mut element_type = None;
+            for item in items {
+                let item_type = match &item.kind {
+                    ExprKind::Number(value) if value.is_finite() => ValueType::Number,
+                    ExprKind::Number(_) => return Err("NaN e infinito no están soportados en arrays Cranelift".into()),
+                    ExprKind::Bool(_) => ValueType::Bool,
+                    _ => return Err("Los arrays locales Cranelift admiten inicialmente literales homogéneos number/bool".into()),
+                };
+                if element_type.is_some_and(|previous| previous != item_type) {
+                    return Err("Los arrays locales Cranelift deben ser homogéneos".into());
+                }
+                element_type = Some(item_type);
+            }
+            Some(match element_type.unwrap_or(ValueType::Number) {
+                ValueType::Number => ValueType::ArrayNumber,
+                ValueType::Bool => ValueType::ArrayBool,
+                _ => unreachable!(),
+            })
+        }
+        ExprKind::Length(target) => {
+            let target_type = infer_expression_type(target, values, bindings, returns)?;
+            if !matches!(target_type, Some(ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String | ValueType::MapNumber | ValueType::MapBool | ValueType::MapString)) {
+                return Err(format!("len() en funciones Cranelift requiere un array, string o mapa local; destino={:?}; bindings conocidos={:?}", target.kind, values));
+            }
+            Some(ValueType::Number)
+        }
+        ExprKind::Index { target, index } => {
+            let target_type = infer_expression_type(target, values, bindings, returns)?;
+            let index_type = infer_expression_type(index, values, bindings, returns)?;
+            match target_type {
+                Some(ValueType::ArrayNumber) => {
+                    if index_type != Some(ValueType::Number) { return Err("El índice de array Cranelift debe ser number".into()); }
+                    Some(ValueType::Number)
+                }
+                Some(ValueType::ArrayBool) => {
+                    if index_type != Some(ValueType::Number) { return Err("El índice de array Cranelift debe ser number".into()); }
+                    Some(ValueType::Bool)
+                }
+                Some(ValueType::String) => {
+                    if index_type != Some(ValueType::Number) { return Err("El índice de string Cranelift debe ser number".into()); }
+                    Some(ValueType::String)
+                }
+                Some(ValueType::MapNumber) => {
+                    if !matches!(index_type, Some(ValueType::Number | ValueType::Bool | ValueType::String)) {
+                        return Err("La clave de mapa Cranelift debe ser number/bool/string".into());
+                    }
+                    Some(ValueType::Number)
+                }
+                Some(ValueType::MapBool) => {
+                    if !matches!(index_type, Some(ValueType::Number | ValueType::Bool | ValueType::String)) {
+                        return Err("La clave de mapa Cranelift debe ser number/bool/string".into());
+                    }
+                    Some(ValueType::Bool)
+                }
+                Some(ValueType::MapString) => {
+                    if !matches!(index_type, Some(ValueType::Number | ValueType::Bool | ValueType::String)) {
+                        return Err("La clave de mapa Cranelift debe ser number/bool/string".into());
+                    }
+                    Some(ValueType::String)
+                }
+                _ => return Err("La indexación requiere un array, string o mapa local".into()),
+            }
+        }
         ExprKind::Read(binding) => values.get(binding).copied(),
         ExprKind::Binary { op, left, right } => {
             let left = infer_expression_type(left, values, bindings, returns)?;
@@ -114,13 +827,13 @@ fn infer_expression_type(
             }
             match op {
                 BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => {
-                    if left == Some(ValueType::Bool) || right == Some(ValueType::Bool) {
+                    if left.is_some_and(|ty| ty != ValueType::Number) || right.is_some_and(|ty| ty != ValueType::Number) {
                         return Err("La aritmética de funciones Cranelift requiere number".into());
                     }
                     Some(ValueType::Number)
                 }
                 BinaryOp::Less | BinaryOp::Greater | BinaryOp::Equal | BinaryOp::NotEqual => {
-                    if left == Some(ValueType::Bool) || right == Some(ValueType::Bool) {
+                    if left.is_some_and(|ty| ty != ValueType::Number) || right.is_some_and(|ty| ty != ValueType::Number) {
                         return Err("Las comparaciones de funciones Cranelift requieren number".into());
                     }
                     Some(ValueType::Bool)
@@ -202,9 +915,172 @@ fn infer_statement_return_type(
     Ok(result)
 }
 
+fn record_call_parameter_constraints(
+    expression: &Expression,
+    values: &HashMap<BindingId, ValueType>,
+    bindings: &HashMap<BindingId, FunctionId>,
+    returns: &HashMap<FunctionId, ValueType>,
+    constraints: &mut HashMap<FunctionId, Vec<Option<ValueType>>>,
+) -> Result<(), String> {
+    match &expression.kind {
+        ExprKind::Call { callee, args } => {
+            let target = resolve_direct_callee(callee, bindings)?;
+            let arity_matches = constraints.get(&target).is_some_and(|slots| slots.len() == args.len());
+            for (index, argument) in args.iter().enumerate() {
+                if arity_matches {
+                    if let Some(found) = infer_expression_type(argument, values, bindings, returns)? {
+                        let slots = constraints.get_mut(&target)
+                            .expect("parameter constraints were initialized for every function");
+                        if slots[index].is_some_and(|previous| previous != found) {
+                            return Err(format!("El parámetro {} de FunctionId {} recibe tipos incompatibles", index, target.0));
+                        }
+                        slots[index] = Some(found);
+                    }
+                }
+                record_call_parameter_constraints(argument, values, bindings, returns, constraints)?;
+            }
+            record_call_parameter_constraints(callee, values, bindings, returns, constraints)?;
+        }
+        ExprKind::Binary { left, right, .. } => {
+            record_call_parameter_constraints(left, values, bindings, returns, constraints)?;
+            record_call_parameter_constraints(right, values, bindings, returns, constraints)?;
+        }
+        ExprKind::Ternary { condition, when_true, when_false } => {
+            record_call_parameter_constraints(condition, values, bindings, returns, constraints)?;
+            record_call_parameter_constraints(when_true, values, bindings, returns, constraints)?;
+            record_call_parameter_constraints(when_false, values, bindings, returns, constraints)?;
+        }
+        ExprKind::Array(items) | ExprKind::BuiltinCall { args: items, .. } => {
+            for item in items {
+                record_call_parameter_constraints(item, values, bindings, returns, constraints)?;
+            }
+        }
+        ExprKind::Map(entries) => {
+            for (key, value) in entries {
+                record_call_parameter_constraints(key, values, bindings, returns, constraints)?;
+                record_call_parameter_constraints(value, values, bindings, returns, constraints)?;
+            }
+        }
+        ExprKind::Length(target) => record_call_parameter_constraints(target, values, bindings, returns, constraints)?,
+        ExprKind::Index { target, index } => {
+            record_call_parameter_constraints(target, values, bindings, returns, constraints)?;
+            record_call_parameter_constraints(index, values, bindings, returns, constraints)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn record_statement_parameter_constraints(
+    statements: &[Statement],
+    values: &mut HashMap<BindingId, ValueType>,
+    bindings: &HashMap<BindingId, FunctionId>,
+    returns: &HashMap<FunctionId, ValueType>,
+    constraints: &mut HashMap<FunctionId, Vec<Option<ValueType>>>,
+) -> Result<(), String> {
+    for statement in statements {
+        match &statement.kind {
+            StmtKind::Let { binding, value } | StmtKind::Assign { binding, value } => {
+                record_call_parameter_constraints(value, values, bindings, returns, constraints)?;
+                if !matches!(value.kind, ExprKind::Closure(_)) {
+                    if let Some(ty) = infer_expression_type(value, values, bindings, returns)? {
+                        values.insert(*binding, ty);
+                    }
+                }
+            }
+            StmtKind::IndexAssign { indices, value, .. } => {
+                for index in indices {
+                    record_call_parameter_constraints(index, values, bindings, returns, constraints)?;
+                }
+                record_call_parameter_constraints(value, values, bindings, returns, constraints)?;
+            }
+            StmtKind::Print(value) | StmtKind::Return(value) => {
+                record_call_parameter_constraints(value, values, bindings, returns, constraints)?;
+            }
+            StmtKind::Block { statements, .. } => {
+                let mut nested = values.clone();
+                record_statement_parameter_constraints(statements, &mut nested, bindings, returns, constraints)?;
+            }
+            StmtKind::If { condition, then_body, else_body, .. } => {
+                record_call_parameter_constraints(condition, values, bindings, returns, constraints)?;
+                let mut yes = values.clone();
+                let mut no = values.clone();
+                record_statement_parameter_constraints(then_body, &mut yes, bindings, returns, constraints)?;
+                record_statement_parameter_constraints(else_body, &mut no, bindings, returns, constraints)?;
+            }
+            StmtKind::While { condition, body, .. } => {
+                record_call_parameter_constraints(condition, values, bindings, returns, constraints)?;
+                let mut nested = values.clone();
+                record_statement_parameter_constraints(body, &mut nested, bindings, returns, constraints)?;
+            }
+            StmtKind::Break | StmtKind::Continue => {}
+        }
+    }
+    Ok(())
+}
+
+fn infer_function_parameter_types(
+    program: &Program,
+    bindings: &HashMap<BindingId, FunctionId>,
+    returns: &HashMap<FunctionId, ValueType>,
+) -> Result<HashMap<FunctionId, Vec<ValueType>>, String> {
+    let mut inferred: HashMap<FunctionId, Vec<Option<ValueType>>> = program.functions.iter()
+        .map(|function| (function.id, vec![None; function.params.len()]))
+        .collect();
+    for _ in 0..=program.functions.len() {
+        let mut constraints: HashMap<_, _> = program.functions.iter()
+            .map(|function| (function.id, vec![None; function.params.len()]))
+            .collect();
+        for function in &program.functions {
+            let mut values = HashMap::new();
+            for (index, parameter) in function.params.iter().enumerate() {
+                if let Some(ty) = inferred[&function.id][index] {
+                    values.insert(*parameter, ty);
+                }
+            }
+            for capture in &function.captures {
+                values.entry(capture.binding).or_insert(ValueType::Number);
+            }
+            record_statement_parameter_constraints(
+                &function.body.statements, &mut values, bindings, returns, &mut constraints
+            )?;
+            if let Some(expression) = &function.body.expression {
+                record_call_parameter_constraints(expression, &values, bindings, &HashMap::new(), &mut constraints)?;
+            }
+        }
+        let mut changed = false;
+        for (function, slots) in constraints {
+            let target = inferred.get_mut(&function)
+                .ok_or_else(|| format!("FunctionId desconocido al inferir parámetros: {}", function.0))?;
+            // Preserve the established call-lowering arity diagnostic; a malformed
+            // call must not abort parameter inference before the normal validator.
+            if target.len() != slots.len() {
+                continue;
+            }
+            for (index, found) in slots.into_iter().enumerate() {
+                if let Some(found) = found {
+                    if target[index].is_some_and(|previous| previous != found) {
+                        return Err(format!("El parámetro {} de FunctionId {} recibe tipos incompatibles", index, function.0));
+                    }
+                    if target[index].is_none() {
+                        target[index] = Some(found);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed { break; }
+    }
+    Ok(inferred.into_iter().map(|(function, slots)| {
+        (function, slots.into_iter().map(|slot| slot.unwrap_or(ValueType::Number)).collect())
+    }).collect())
+}
+
 fn infer_return_types(
     program: &Program,
     bindings: &HashMap<BindingId, FunctionId>,
+    parameter_types: &HashMap<FunctionId, Vec<ValueType>>,
+    allow_incomplete: bool,
 ) -> Result<HashMap<FunctionId, ValueType>, String> {
     let mut returns = HashMap::new();
     // Fixed-point iteration resolves forward and recursive references whenever
@@ -213,20 +1089,25 @@ fn infer_return_types(
         let mut changed = false;
         for function in &program.functions {
             let mut values = HashMap::new();
-            for parameter in &function.params {
-                values.insert(*parameter, ValueType::Number);
+            for (index, parameter) in function.params.iter().enumerate() {
+                values.insert(*parameter, parameter_types[&function.id][index]);
             }
             for capture in &function.captures {
                 values.insert(capture.binding, ValueType::Number);
             }
-            let inferred = match &function.body.expression {
-                Some(expression) => infer_expression_type(expression, &values, bindings, &returns)?,
+            let inferred_result = match &function.body.expression {
+                Some(expression) => infer_expression_type(expression, &values, bindings, &returns),
                 None if function.body.statements.is_empty() && function.body.implicit_zero_return => {
-                    Some(ValueType::Number)
+                    Ok(Some(ValueType::Number))
                 }
                 None => infer_statement_return_type(
                     &function.body.statements, &mut values, bindings, &returns
-                )?.or_else(|| if function.body.implicit_zero_return { Some(ValueType::Number) } else { None }),
+                ).map(|result| result.or_else(|| if function.body.implicit_zero_return { Some(ValueType::Number) } else { None })),
+            };
+            let inferred = match inferred_result {
+                Ok(value) => value,
+                Err(_) if allow_incomplete => continue,
+                Err(error) => return Err(error),
             };
             if let Some(ty) = inferred {
                 if returns.get(&function.id) != Some(&ty) {
@@ -237,9 +1118,11 @@ fn infer_return_types(
         }
         if !changed { break; }
     }
-    for function in &program.functions {
-        if !returns.contains_key(&function.id) {
-            return Err(format!("No se pudo inferir el tipo de retorno de FunctionId {}", function.id.0));
+    if !allow_incomplete {
+        for function in &program.functions {
+            if !returns.contains_key(&function.id) {
+                return Err(format!("No se pudo inferir el tipo de retorno de FunctionId {}", function.id.0));
+            }
         }
     }
     Ok(returns)
@@ -247,16 +1130,74 @@ fn infer_return_types(
 
 fn lower_expression_with_calls(
     builder: &mut FunctionBuilder<'_>,
+    runtime_context: cranelift_codegen::ir::Value,
     expression: &Expression,
     values: &Values,
     bindings: &HashMap<BindingId, FunctionId>,
     returns: &HashMap<FunctionId, ValueType>,
+    parameter_types: &HashMap<FunctionId, Vec<ValueType>>,
     function_refs: &HashMap<FunctionId, cranelift_codegen::ir::FuncRef>,
     arities: &HashMap<FunctionId, usize>,
     cell_ptrs: &HashMap<BindingId, cranelift_codegen::ir::Value>,
     function_captures: &HashMap<FunctionId, Vec<BindingId>>,
+    runtime_helpers: Option<&RuntimeFunctionRefs>,
+    pointer_type: cranelift_codegen::ir::Type,
 ) -> Result<TypedValue, String> {
     match &expression.kind {
+        ExprKind::Read(binding) if values.get(binding).is_some_and(|value| matches!(value.ty, ValueType::MapNumber | ValueType::MapBool | ValueType::MapString)) => {
+            let value = values[binding];
+            let helpers = runtime_helpers.ok_or_else(|| "Runtime Cranelift de mapas no declarado".to_string())?;
+            Ok(clone_map_value(builder, runtime_context, value.value, value.ty, helpers, pointer_type))
+        }
+        ExprKind::Read(binding) if values.get(binding).is_some_and(|value| value.ty == ValueType::String) => {
+            Ok(values[binding])
+        }
+        ExprKind::Read(binding) if values.get(binding).is_some_and(|value| matches!(value.ty, ValueType::ArrayNumber | ValueType::ArrayBool)) => {
+            let value = values[binding];
+            let helpers = runtime_helpers.ok_or_else(|| "Runtime Cranelift de arrays no declarado".to_string())?;
+            Ok(clone_array_value(builder, runtime_context, value.value, value.ty, helpers, pointer_type))
+        }
+        ExprKind::Array(items) => {
+            let helpers = runtime_helpers.ok_or_else(|| "Runtime Cranelift de arrays no declarado".to_string())?;
+            lower_array_literal(builder, runtime_context, items, helpers, pointer_type)
+        },
+        ExprKind::Map(entries) => {
+            let helpers = runtime_helpers.ok_or_else(|| "Runtime Cranelift de mapas no declarado".to_string())?;
+            lower_map_literal(builder, runtime_context, entries, helpers, pointer_type)
+        },
+        ExprKind::String(value) => {
+            let helpers = runtime_helpers.ok_or_else(|| "Runtime Cranelift de strings no declarado".to_string())?;
+            lower_string_literal(builder, runtime_context, value, helpers, pointer_type)
+        },
+        ExprKind::Length(target) => {
+            let array = match &target.kind {
+                ExprKind::Read(binding) => values.get(binding).copied()
+                    .ok_or_else(|| format!("Array local no inicializado: BindingId {}", binding.0))?,
+                _ => lower_expression_with_calls(builder, runtime_context, target, values, bindings, returns, parameter_types, function_refs, arities, cell_ptrs, function_captures, runtime_helpers, pointer_type)?,
+            };
+            let helpers = runtime_helpers.ok_or_else(|| "Runtime Cranelift de agregados no declarado".to_string())?;
+            match array.ty {
+                ValueType::String => lower_string_length(builder, runtime_context, array, helpers, pointer_type),
+                ValueType::ArrayNumber | ValueType::ArrayBool => lower_array_length(builder, runtime_context, array, helpers, pointer_type),
+                ValueType::MapNumber | ValueType::MapBool | ValueType::MapString => lower_map_length(builder, runtime_context, array, helpers, pointer_type),
+                _ => Err("len() requiere un array, string o mapa local".into()),
+            }
+        }
+        ExprKind::Index { target, index } => {
+            let array = match &target.kind {
+                ExprKind::Read(binding) => values.get(binding).copied()
+                    .ok_or_else(|| format!("Array local no inicializado: BindingId {}", binding.0))?,
+                _ => lower_expression_with_calls(builder, runtime_context, target, values, bindings, returns, parameter_types, function_refs, arities, cell_ptrs, function_captures, runtime_helpers, pointer_type)?,
+            };
+            let index = lower_expression_with_calls(builder, runtime_context, index, values, bindings, returns, parameter_types, function_refs, arities, cell_ptrs, function_captures, runtime_helpers, pointer_type)?;
+            let helpers = runtime_helpers.ok_or_else(|| "Runtime Cranelift de agregados no declarado".to_string())?;
+            match array.ty {
+                ValueType::String => lower_string_index(builder, runtime_context, array, index, helpers, pointer_type),
+                ValueType::ArrayNumber | ValueType::ArrayBool => lower_array_index(builder, runtime_context, array, index, helpers, pointer_type),
+                ValueType::MapNumber | ValueType::MapBool | ValueType::MapString => lower_map_index(builder, runtime_context, array, index, helpers, pointer_type),
+                _ => Err("La indexación requiere un array, string o mapa local".into()),
+            }
+        }
         ExprKind::Read(binding) if cell_ptrs.contains_key(binding) => {
             let pointer = cell_ptrs[binding];
             let value = builder.ins().load(types::F64, MemFlagsData::new(), pointer, 0);
@@ -272,7 +1213,33 @@ fn lower_expression_with_calls(
             if args.len() != expected_arity {
                 return Err(format!("La función esperaba {} argumentos y recibió {}", expected_arity, args.len()));
             }
-            let mut lowered_args = Vec::with_capacity(args.len() + function_captures.get(&target).map_or(0, Vec::len));
+            let aggregate_return = matches!(target_return,
+                ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String |
+                ValueType::MapNumber | ValueType::MapBool | ValueType::MapString
+            );
+            let mut lowered_args = Vec::with_capacity(2 + args.len() + function_captures.get(&target).map_or(0, Vec::len));
+            // Every generated function shares the caller's runtime context.
+            lowered_args.push(runtime_context);
+            let return_output = if aggregate_return {
+                let slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+                let output = builder.ins().stack_addr(pointer_type, slot, 0);
+                let tag = match target_return {
+                    ValueType::String => 3,
+                    ValueType::ArrayNumber | ValueType::ArrayBool => 4,
+                    ValueType::MapNumber | ValueType::MapBool | ValueType::MapString => 5,
+                    _ => unreachable!(),
+                };
+                let tag_value = builder.ins().iconst(types::I32, tag);
+                builder.ins().store(MemFlagsData::new(), tag_value, output, 0);
+                let flags = builder.ins().iconst(types::I32, 0);
+                builder.ins().store(MemFlagsData::new(), flags, output, 4);
+                let payload = builder.ins().iconst(types::I64, 0);
+                builder.ins().store(MemFlagsData::new(), payload, output, 8);
+                lowered_args.push(output);
+                Some(output)
+            } else {
+                None
+            };
             for captured in function_captures.get(&target).into_iter().flatten() {
                 let pointer = cell_ptrs.get(captured).copied().ok_or_else(|| format!(
                     "FunctionId {} requiere la celda compartida de BindingId {}",
@@ -280,10 +1247,12 @@ fn lower_expression_with_calls(
                 ))?;
                 lowered_args.push(pointer);
             }
-            for argument in args {
-                let value = lower_expression_with_calls(builder, argument, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures)?;
-                if value.ty != ValueType::Number {
-                    return Err("La primera ABI de funciones Cranelift solo admite parámetros number".into());
+            for (index, argument) in args.iter().enumerate() {
+                let value = lower_expression_with_calls(builder, runtime_context, argument, values, bindings, returns, parameter_types, function_refs, arities, cell_ptrs, function_captures, runtime_helpers, pointer_type)?;
+                let expected = parameter_types.get(&target).and_then(|types| types.get(index)).copied()
+                    .ok_or_else(|| format!("Tipo de parámetro desconocido para FunctionId {}", target.0))?;
+                if value.ty != expected {
+                    return Err(format!("El parámetro {} de FunctionId {} requiere {:?} y recibió {:?}", index, target.0, expected, value.ty));
                 }
                 lowered_args.push(value.value);
             }
@@ -291,6 +1260,9 @@ fn lower_expression_with_calls(
             let raw = builder.inst_results(call)[0];
             match target_return {
                 ValueType::Number => Ok(TypedValue { value: raw, ty: ValueType::Number }),
+                ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String | ValueType::MapNumber | ValueType::MapBool | ValueType::MapString => {
+                    Ok(TypedValue { value: return_output.ok_or_else(|| "Falta el out-slot del retorno agregado".to_string())?, ty: target_return })
+                }
                 ValueType::Bool => {
                     let zero = builder.ins().f64const(0.0);
                     let predicate = builder.ins().fcmp(FloatCC::NotEqual, raw, zero);
@@ -302,8 +1274,8 @@ fn lower_expression_with_calls(
             }
         }
         ExprKind::Binary { op, left, right } => {
-            let left = lower_expression_with_calls(builder, left, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures)?;
-            let right = lower_expression_with_calls(builder, right, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures)?;
+            let left = lower_expression_with_calls(builder, runtime_context, left, values, bindings, returns, parameter_types, function_refs, arities, cell_ptrs, function_captures, runtime_helpers, pointer_type)?;
+            let right = lower_expression_with_calls(builder, runtime_context, right, values, bindings, returns, parameter_types, function_refs, arities, cell_ptrs, function_captures, runtime_helpers, pointer_type)?;
             if left.ty != right.ty { return Err("Tipos incompatibles en operación Cranelift".into()); }
             match op {
                 BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => {
@@ -335,7 +1307,7 @@ fn lower_expression_with_calls(
             }
         }
         ExprKind::Ternary { condition, when_true, when_false } => {
-            let condition = lower_expression_with_calls(builder, condition, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures)?;
+            let condition = lower_expression_with_calls(builder, runtime_context, condition, values, bindings, returns, parameter_types, function_refs, arities, cell_ptrs, function_captures, runtime_helpers, pointer_type)?;
             if condition.ty != ValueType::Bool { return Err("La condición ternaria debe ser bool".into()); }
 
             let mut known_types: HashMap<_, _> = values.iter()
@@ -353,6 +1325,7 @@ fn lower_expression_with_calls(
             let result_cranelift_type = match yes_type {
                 ValueType::Number => types::F64,
                 ValueType::Bool => types::I8,
+                ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String | ValueType::MapNumber | ValueType::MapBool | ValueType::MapString => pointer_type,
             };
             let then_block = builder.create_block();
             let else_block = builder.create_block();
@@ -367,13 +1340,13 @@ fn lower_expression_with_calls(
 
             builder.switch_to_block(then_block);
             builder.seal_block(then_block);
-            let yes = lower_expression_with_calls(builder, when_true, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures)?;
+            let yes = lower_expression_with_calls(builder, runtime_context, when_true, values, bindings, returns, parameter_types, function_refs, arities, cell_ptrs, function_captures, runtime_helpers, pointer_type)?;
             if yes.ty != yes_type { return Err("Tipo inesperado en la rama verdadera".into()); }
             builder.ins().jump(merge_block, &[BlockArg::Value(yes.value)]);
 
             builder.switch_to_block(else_block);
             builder.seal_block(else_block);
-            let no = lower_expression_with_calls(builder, when_false, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures)?;
+            let no = lower_expression_with_calls(builder, runtime_context, when_false, values, bindings, returns, parameter_types, function_refs, arities, cell_ptrs, function_captures, runtime_helpers, pointer_type)?;
             if no.ty != no_type { return Err("Tipo inesperado en la rama falsa".into()); }
             builder.ins().jump(merge_block, &[BlockArg::Value(no.value)]);
 
@@ -395,7 +1368,23 @@ pub fn emit_function_object(
 ) -> Result<(), String> {
     memory::validate_function_activation_plan(program, memory)?;
     let bindings = static_function_bindings(program);
-    let returns = infer_return_types(program, &bindings)?;
+    // Parameter types and return types depend on each other across call chains.
+    // Resolve them together so aggregate returns flow through forwarding
+    // functions before their downstream parameters are assigned a fallback.
+    let mut parameter_types = HashMap::new();
+    let mut returns = HashMap::new();
+    for _ in 0..=program.functions.len().saturating_mul(2).max(1) {
+        let next_parameters = infer_function_parameter_types(program, &bindings, &returns)?;
+        let next_returns = infer_return_types(program, &bindings, &next_parameters, true)?;
+        let stable = next_parameters == parameter_types && next_returns == returns;
+        parameter_types = next_parameters;
+        returns = next_returns;
+        if stable {
+            break;
+        }
+    }
+    // Re-run strictly after the mutually dependent parameter/return types converge.
+    returns = infer_return_types(program, &bindings, &parameter_types, false)?;
     let arities: HashMap<_, _> = program.functions.iter()
         .map(|function| (function.id, function.params.len())).collect();
 
@@ -441,12 +1430,111 @@ pub fn emit_function_object(
     let mut module = ObjectModule::new(object_builder);
 
     let pointer_type = module.target_config().pointer_type();
+    let uses_array_runtime = program.functions.iter().any(|function|
+        function.body.expression.as_ref().is_some_and(expression_uses_array_runtime)
+            || statements_use_array_runtime(&function.body.statements)
+            || parameter_types[&function.id].iter().any(|ty| matches!(ty,
+                ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String |
+                ValueType::MapNumber | ValueType::MapBool | ValueType::MapString
+            )));
+    let runtime_helper_ids = if uses_array_runtime {
+        let mut array_new_signature = module.make_signature();
+        array_new_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type)]);
+        array_new_signature.returns.push(AbiParam::new(types::I32));
+        let array_new_id = module.declare_function("hl_cranelift_array_new", Linkage::Import, &array_new_signature)
+            .map_err(|error| error.to_string())?;
+        let mut array_clone_signature = module.make_signature();
+        array_clone_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type)]);
+        array_clone_signature.returns.push(AbiParam::new(types::I32));
+        let array_clone_id = module.declare_function("hl_cranelift_array_clone", Linkage::Import, &array_clone_signature)
+            .map_err(|error| error.to_string())?;
+        let mut array_len_signature = module.make_signature();
+        array_len_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type)]);
+        array_len_signature.returns.push(AbiParam::new(types::I32));
+        let array_len_id = module.declare_function("hl_cranelift_array_len", Linkage::Import, &array_len_signature)
+            .map_err(|error| error.to_string())?;
+        let mut array_get_signature = module.make_signature();
+        array_get_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type)]);
+        array_get_signature.returns.push(AbiParam::new(types::I32));
+        let array_get_id = module.declare_function("hl_cranelift_array_get", Linkage::Import, &array_get_signature)
+            .map_err(|error| error.to_string())?;
+        let mut array_set_signature = module.make_signature();
+        array_set_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type)]);
+        array_set_signature.returns.push(AbiParam::new(types::I32));
+        let array_set_id = module.declare_function("hl_cranelift_array_set", Linkage::Import, &array_set_signature)
+            .map_err(|error| error.to_string())?;
+        let mut string_new_signature = module.make_signature();
+        string_new_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type)]);
+        string_new_signature.returns.push(AbiParam::new(types::I32));
+        let string_new_id = module.declare_function("hl_cranelift_string_new", Linkage::Import, &string_new_signature)
+            .map_err(|error| error.to_string())?;
+        let mut string_len_signature = module.make_signature();
+        string_len_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type)]);
+        string_len_signature.returns.push(AbiParam::new(types::I32));
+        let string_len_id = module.declare_function("hl_cranelift_string_len", Linkage::Import, &string_len_signature)
+            .map_err(|error| error.to_string())?;
+        let mut string_index_signature = module.make_signature();
+        string_index_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type)]);
+        string_index_signature.returns.push(AbiParam::new(types::I32));
+        let string_index_id = module.declare_function("hl_cranelift_string_index", Linkage::Import, &string_index_signature)
+            .map_err(|error| error.to_string())?;
+
+        let mut map_new_signature = module.make_signature();
+        map_new_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type)]);
+        map_new_signature.returns.push(AbiParam::new(types::I32));
+        let map_new_id = module.declare_function("hl_cranelift_map_new", Linkage::Import, &map_new_signature)
+            .map_err(|error| error.to_string())?;
+        let mut map_clone_signature = module.make_signature();
+        map_clone_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type)]);
+        map_clone_signature.returns.push(AbiParam::new(types::I32));
+        let map_clone_id = module.declare_function("hl_cranelift_map_clone", Linkage::Import, &map_clone_signature)
+            .map_err(|error| error.to_string())?;
+        let mut map_len_signature = module.make_signature();
+        map_len_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type)]);
+        map_len_signature.returns.push(AbiParam::new(types::I32));
+        let map_len_id = module.declare_function("hl_cranelift_map_len", Linkage::Import, &map_len_signature)
+            .map_err(|error| error.to_string())?;
+        let mut map_get_signature = module.make_signature();
+        map_get_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type)]);
+        map_get_signature.returns.push(AbiParam::new(types::I32));
+        let map_get_id = module.declare_function("hl_cranelift_map_get", Linkage::Import, &map_get_signature)
+            .map_err(|error| error.to_string())?;
+
+        let mut map_set_signature = module.make_signature();
+        map_set_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type)]);
+        map_set_signature.returns.push(AbiParam::new(types::I32));
+        let map_set_id = module.declare_function("hl_cranelift_map_set", Linkage::Import, &map_set_signature)
+            .map_err(|error| error.to_string())?;
+        let mut record_error_signature = module.make_signature();
+        record_error_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(types::I32)]);
+        record_error_signature.returns.push(AbiParam::new(types::I32));
+        let record_error_id = module.declare_function("hl_cranelift_context_record_error", Linkage::Import, &record_error_signature)
+            .map_err(|error| error.to_string())?;
+    
+    
+        Some((array_new_id, array_clone_id, array_len_id, array_get_id, array_set_id, string_new_id, string_len_id, string_index_id, map_new_id, map_clone_id, map_len_id, map_get_id, map_set_id, record_error_id))
+    } else {
+        None
+    };
+
     let mut function_refs = HashMap::new();
     let mut signatures = HashMap::new();
     for function in &program.functions {
         let mut signature = module.make_signature();
+        signature.params.push(AbiParam::new(pointer_type)); // hidden HlCraneliftContext*
+        if matches!(returns[&function.id], ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String | ValueType::MapNumber | ValueType::MapBool | ValueType::MapString) {
+            signature.params.push(AbiParam::new(pointer_type)); // hidden HlCraneliftValue* aggregate return slot
+        }
         for _ in &function_captures[&function.id] { signature.params.push(AbiParam::new(pointer_type)); }
-        for _ in &function.params { signature.params.push(AbiParam::new(types::F64)); }
+        for parameter in &parameter_types[&function.id] {
+            let abi_type = match parameter {
+                ValueType::Number => types::F64,
+                ValueType::Bool => types::I8,
+                ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String |
+                ValueType::MapNumber | ValueType::MapBool | ValueType::MapString => pointer_type,
+            };
+            signature.params.push(AbiParam::new(abi_type));
+        }
         signature.returns.push(AbiParam::new(types::F64));
         let id = module.declare_function(
             &format!("hl_fn_{}", function.id.0),
@@ -472,11 +1560,46 @@ pub fn emit_function_object(
             let local_function_refs: HashMap<_, _> = function_refs.iter()
                 .map(|(id, function_ref)| (*id, module.declare_func_in_func(*function_ref, builder.func)))
                 .collect();
+            let runtime_helpers = runtime_helper_ids.map(|(array_new_id, array_clone_id, array_len_id, array_get_id, array_set_id, string_new_id, string_len_id, string_index_id, map_new_id, map_clone_id, map_len_id, map_get_id, map_set_id, record_error_id)| RuntimeFunctionRefs {
+                array_new: module.declare_func_in_func(array_new_id, builder.func),
+                array_clone: module.declare_func_in_func(array_clone_id, builder.func),
+                array_len: module.declare_func_in_func(array_len_id, builder.func),
+                array_get: module.declare_func_in_func(array_get_id, builder.func),
+                array_set: module.declare_func_in_func(array_set_id, builder.func),
+                string_new: module.declare_func_in_func(string_new_id, builder.func),
+                string_len: module.declare_func_in_func(string_len_id, builder.func),
+                string_index: module.declare_func_in_func(string_index_id, builder.func),
+                map_new: module.declare_func_in_func(map_new_id, builder.func),
+                map_clone: module.declare_func_in_func(map_clone_id, builder.func),
+                map_len: module.declare_func_in_func(map_len_id, builder.func),
+                map_get: module.declare_func_in_func(map_get_id, builder.func),
+                map_set: module.declare_func_in_func(map_set_id, builder.func),
+                record_error: module.declare_func_in_func(record_error_id, builder.func),
+            });
             let activation = &memory.function_activations[&function.id];
             let parameters = builder.block_params(entry).to_vec();
+            let runtime_context = parameters[0];
+            let function_return_type = returns[&function.id];
+            let aggregate_return = matches!(function_return_type, ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String | ValueType::MapNumber | ValueType::MapBool | ValueType::MapString);
+            let return_output_pointer = if aggregate_return { Some(parameters[1]) } else { None };
             let mut values = Values::new();
             let mut cell_ptrs = HashMap::new();
-            let mut argument_index = 0usize;
+            // Materialize the frame slots assigned by FunctionActivationPlan.
+            // Aggregate bindings store their 16-byte HlCraneliftValue in these slots.
+            let mut frame_slot_pointers = HashMap::new();
+            let mut planned_frame_pointers = HashMap::new();
+            for (binding, slot_index) in &activation.frame_slots {
+                let pointer = if let Some(pointer) = frame_slot_pointers.get(slot_index).copied() {
+                    pointer
+                } else {
+                    let slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+                    let pointer = builder.ins().stack_addr(pointer_type, slot, 0);
+                    frame_slot_pointers.insert(*slot_index, pointer);
+                    pointer
+                };
+                planned_frame_pointers.insert(*binding, pointer);
+            }
+            let mut argument_index = if aggregate_return { 2usize } else { 1usize };
             for captured in &function_captures[&function.id] {
                 cell_ptrs.insert(*captured, parameters[argument_index]);
                 argument_index += 1;
@@ -494,26 +1617,54 @@ pub fn emit_function_object(
             }
             for (parameter_index, binding) in function.params.iter().enumerate() {
                 let value = planned_parameters[parameter_index];
+                let value_type = parameter_types[&function.id][parameter_index];
                 if activation.cell_slots.contains_key(binding) {
+                    if value_type != ValueType::Number {
+                        return Err("Los parámetros agregados/bool capturados aún no están soportados".into());
+                    }
                     let pointer = cell_ptrs.get(binding).copied()
                         .ok_or_else(|| format!("Falta celda planificada para parámetro {}", binding.0))?;
                     builder.ins().store(MemFlagsData::new(), value, pointer, 0);
-                } else {
                     values.insert(*binding, TypedValue { value, ty: ValueType::Number });
+                } else if matches!(value_type,
+                    ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String |
+                    ValueType::MapNumber | ValueType::MapBool | ValueType::MapString
+                ) {
+                    let destination = planned_frame_pointers.get(binding).copied()
+                        .ok_or_else(|| format!("Parámetro agregado {} sin slot en FunctionActivationPlan", binding.0))?;
+                    if value_type == ValueType::String {
+                        for (offset, ty) in [(0, types::I32), (4, types::I32), (8, types::I64)] {
+                            let part = builder.ins().load(ty, MemFlagsData::new(), value, offset);
+                            builder.ins().store(MemFlagsData::new(), part, destination, offset);
+                        }
+                    } else {
+                        let helpers = runtime_helpers.as_ref().ok_or_else(|| "Runtime Cranelift de parámetros agregados no declarado".to_string())?;
+                        let clone_helper = match value_type {
+                            ValueType::ArrayNumber | ValueType::ArrayBool => helpers.array_clone,
+                            ValueType::MapNumber | ValueType::MapBool | ValueType::MapString => helpers.map_clone,
+                            _ => unreachable!(),
+                        };
+                        let call = builder.ins().call(clone_helper, &[runtime_context, value, destination]);
+                        let status = builder.inst_results(call)[0];
+                        record_runtime_status(&mut builder, runtime_context, status, helpers);
+                    }
+                    values.insert(*binding, TypedValue { value: destination, ty: value_type });
+                } else {
+                    values.insert(*binding, TypedValue { value, ty: value_type });
                 }
             }
 
             let result = match &function.body.expression {
                 Some(expression) => Some(lower_expression_with_calls(
-                    &mut builder, expression, &values, &bindings, &returns, &local_function_refs,
-                    &arities, &cell_ptrs, &function_captures
+                    &mut builder, runtime_context, expression, &values, &bindings, &returns, &parameter_types, &local_function_refs,
+                    &arities, &cell_ptrs, &function_captures, runtime_helpers.as_ref(), pointer_type
                 )?),
                 None => {
                     let mut loops: Vec<LoopBlocks> = Vec::new();
                     let mut lower_expr = |builder: &mut FunctionBuilder<'_>, expression: &Expression, values: &Values| {
                         lower_expression_with_calls(
-                            builder, expression, values, &bindings, &returns, &local_function_refs,
-                            &arities, &cell_ptrs, &function_captures
+                            builder, runtime_context, expression, values, &bindings, &returns, &parameter_types, &local_function_refs,
+                            &arities, &cell_ptrs, &function_captures, runtime_helpers.as_ref(), pointer_type
                         )
                     };
                     let mut write_binding = |builder: &mut FunctionBuilder<'_>, binding: BindingId, lowered: TypedValue, values: &mut Values| {
@@ -522,6 +1673,19 @@ pub fn emit_function_object(
                                 return Err("Las celdas compartidas Cranelift de esta fase requieren number".into());
                             }
                             builder.ins().store(MemFlagsData::new(), lowered.value, pointer, 0);
+                        } else if matches!(lowered.ty, ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String | ValueType::MapNumber | ValueType::MapBool | ValueType::MapString) {
+                            if let Some(previous) = values.get(&binding) {
+                                if previous.ty != lowered.ty {
+                                    return Err("Cambio de tipo en asignación Cranelift".into());
+                                }
+                            }
+                            let destination = planned_frame_pointers.get(&binding).copied()
+                                .ok_or_else(|| format!("Binding de array {} sin slot en FunctionActivationPlan", binding.0))?;
+                            for (offset, ty) in [(0, types::I32), (4, types::I32), (8, types::I64)] {
+                                let part = builder.ins().load(ty, MemFlagsData::new(), lowered.value, offset);
+                                builder.ins().store(MemFlagsData::new(), part, destination, offset);
+                            }
+                            values.insert(binding, TypedValue { value: destination, ty: lowered.ty });
                         } else {
                             if let Some(previous) = values.get(&binding) {
                                 if previous.ty != lowered.ty {
@@ -532,11 +1696,26 @@ pub fn emit_function_object(
                         }
                         Ok(())
                     };
+                    let mut write_index = |builder: &mut FunctionBuilder<'_>, binding: BindingId, indices: &[Expression], value: &Expression, values: &mut Values| {
+                        let helpers = runtime_helpers.as_ref()
+                            .ok_or_else(|| "Runtime Cranelift de agregados no declarado".to_string())?;
+                        lower_index_assignment(
+                            builder, runtime_context, binding, indices, value, values,
+                            &bindings, &returns, &parameter_types, &local_function_refs, &arities, &cell_ptrs,
+                            &function_captures, helpers, pointer_type
+                        )
+                    };
+                    let mut return_value = |builder: &mut FunctionBuilder<'_>, value: TypedValue| {
+                        emit_function_return(builder, value, function_return_type, return_output_pointer)
+                    };
                     let reachable = lower_statements_with(
                         &mut builder, &function.body.statements, &mut values, &mut loops,
-                        &mut lower_expr, &mut write_binding
+                        &mut lower_expr, &mut write_binding, &mut write_index, &mut return_value
                     )?;
                     if reachable {
+                        if aggregate_return {
+                            return Err("Una función que devuelve un agregado debe retornar en todas las rutas".into());
+                        }
                         Some(TypedValue { value: builder.ins().f64const(0.0), ty: ValueType::Number })
                     } else {
                         None
@@ -544,20 +1723,7 @@ pub fn emit_function_object(
                 }
             };
             if let Some(result) = result {
-            let result = match result.ty {
-                ValueType::Number => result.value,
-                ValueType::Bool => {
-                    let truth = builder.ins().icmp_imm_u(
-                        cranelift_codegen::ir::condcodes::IntCC::NotEqual,
-                        result.value,
-                        0,
-                    );
-                    let yes = builder.ins().f64const(1.0);
-                    let no = builder.ins().f64const(0.0);
-                    builder.ins().select(truth, yes, no)
-                }
-            };
-            builder.ins().return_(&[result]);
+                emit_function_return(&mut builder, result, function_return_type, return_output_pointer)?;
             }
             builder.finalize(target);
         }
@@ -605,8 +1771,8 @@ mod tests {
         assert!(!handle.is_null(), "dlopen failed for Cranelift function object");
         let address = unsafe { dlsym(handle, symbol.as_ptr()) };
         assert!(!address.is_null(), "missing exported function symbol");
-        let function: extern "C" fn(f64) -> f64 = unsafe { std::mem::transmute(address) };
-        let result = function(argument);
+        let function: extern "C" fn(*mut c_void, f64) -> f64 = unsafe { std::mem::transmute(address) };
+        let result = function(core::ptr::null_mut(), argument);
         unsafe { dlclose(handle); }
         let _ = std::fs::remove_file(shared);
         let _ = std::fs::remove_file(object);

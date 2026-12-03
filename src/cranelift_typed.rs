@@ -16,6 +16,12 @@ use cranelift_object::{ObjectBuilder, ObjectModule};
 pub(crate) enum ValueType {
     Number,
     Bool,
+    ArrayNumber,
+    ArrayBool,
+    String,
+    MapNumber,
+    MapBool,
+    MapString,
 }
 
 #[derive(Clone, Copy)]

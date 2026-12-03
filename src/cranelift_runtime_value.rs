@@ -1,0 +1,1462 @@
+//! C-compatible value ABI for the experimental Cranelift runtime.
+//! Number and Bool are immediate scalars; String, Array and Map use context-local
+//! handles owned by `HlCraneliftContext`. This ABI does not define closure handles,
+//! garbage collection, or ownership/escape-analysis semantics.
+
+use core::mem::{align_of, offset_of, size_of};
+
+pub const HL_VALUE_NUMBER: u32 = 1;
+pub const HL_VALUE_BOOL: u32 = 2;
+pub const HL_VALUE_STRING: u32 = 3;
+pub const HL_VALUE_ARRAY: u32 = 4;
+pub const HL_VALUE_MAP: u32 = 5;
+pub const HL_RUNTIME_OK: i32 = 0;
+pub const HL_RUNTIME_NULL_POINTER: i32 = 1;
+pub const HL_RUNTIME_UNSUPPORTED_TAG: i32 = 2;
+pub const HL_RUNTIME_MALFORMED_VALUE: i32 = 3;
+pub const HL_RUNTIME_DIVISION_BY_ZERO: i32 = 4;
+pub const HL_RUNTIME_OUT_OF_MEMORY: i32 = 5;
+pub const HL_RUNTIME_INVALID_LIMIT: i32 = 6;
+pub const HL_RUNTIME_RESOURCE_LIMIT: i32 = 7;
+pub const HL_RUNTIME_BUFFER_TOO_SMALL: i32 = 8;
+pub const HL_RUNTIME_INVALID_UTF8: i32 = 9;
+pub const HL_RUNTIME_INVALID_INDEX: i32 = 10;
+pub const HL_RUNTIME_OUT_OF_BOUNDS: i32 = 11;
+pub const HL_RUNTIME_KEY_NOT_FOUND: i32 = 12;
+
+/// C-compatible scalar. Number payloads are IEEE-754 f64 bits; Bool is 0 or 1.
+/// Reserved flags must be zero.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HlCraneliftValue {
+    pub tag: u32,
+    pub flags: u32,
+    pub payload: u64,
+}
+
+/// C-compatible map entry; maps preserve insertion order and duplicate keys.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HlCraneliftMapEntry {
+    pub key: HlCraneliftValue,
+    pub value: HlCraneliftValue,
+}
+
+impl HlCraneliftValue {
+    pub const fn number(value: f64) -> Self {
+        Self { tag: HL_VALUE_NUMBER, flags: 0, payload: value.to_bits() }
+    }
+
+    pub const fn boolean(value: bool) -> Self {
+        Self { tag: HL_VALUE_BOOL, flags: 0, payload: value as u64 }
+    }
+
+    pub fn as_number(self) -> Option<f64> {
+        (self.tag == HL_VALUE_NUMBER && self.flags == 0)
+            .then(|| f64::from_bits(self.payload))
+    }
+
+    pub fn as_bool(self) -> Option<bool> {
+        if self.tag != HL_VALUE_BOOL || self.flags != 0 || self.payload > 1 {
+            return None;
+        }
+        Some(self.payload == 1)
+    }
+}
+
+fn read_scalar(value: &HlCraneliftValue) -> Result<(), i32> {
+    if value.flags != 0 {
+        return Err(HL_RUNTIME_MALFORMED_VALUE);
+    }
+    match value.tag {
+        HL_VALUE_NUMBER => Ok(()),
+        HL_VALUE_BOOL if value.payload <= 1 => Ok(()),
+        HL_VALUE_BOOL => Err(HL_RUNTIME_MALFORMED_VALUE),
+        _ => Err(HL_RUNTIME_UNSUPPORTED_TAG),
+    }
+}
+
+/// Matches Evaluator::as_bool for Number and Bool. NaN is truthy.
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_value_truthy(
+    value: *const HlCraneliftValue,
+    out_bool: *mut u8,
+) -> i32 {
+    if value.is_null() || out_bool.is_null() {
+        return HL_RUNTIME_NULL_POINTER;
+    }
+    // SAFETY: null pointers were rejected; caller supplies valid readable/writable slots.
+    let value = unsafe { *value };
+    if let Err(status) = read_scalar(&value) {
+        return status;
+    }
+    let result = match value.tag {
+        HL_VALUE_NUMBER => f64::from_bits(value.payload) != 0.0,
+        HL_VALUE_BOOL => value.payload == 1,
+        _ => return HL_RUNTIME_UNSUPPORTED_TAG,
+    };
+    unsafe { *out_bool = u8::from(result) };
+    HL_RUNTIME_OK
+}
+
+/// Number/Bool equality follows the interpreter's derived Value equality.
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_value_equal(
+    left: *const HlCraneliftValue,
+    right: *const HlCraneliftValue,
+    out_bool: *mut u8,
+) -> i32 {
+    if left.is_null() || right.is_null() || out_bool.is_null() {
+        return HL_RUNTIME_NULL_POINTER;
+    }
+    // SAFETY: null pointers were rejected; caller supplies valid slots.
+    let left = unsafe { *left };
+    let right = unsafe { *right };
+    if let Err(status) = read_scalar(&left) { return status; }
+    if let Err(status) = read_scalar(&right) { return status; }
+    let result = match (left.tag, right.tag) {
+        (HL_VALUE_NUMBER, HL_VALUE_NUMBER) =>
+            f64::from_bits(left.payload) == f64::from_bits(right.payload),
+        (HL_VALUE_BOOL, HL_VALUE_BOOL) => left.payload == right.payload,
+        _ => false,
+    };
+    unsafe { *out_bool = u8::from(result) };
+    HL_RUNTIME_OK
+}
+
+fn number_binary(
+    left: *const HlCraneliftValue,
+    right: *const HlCraneliftValue,
+    out: *mut HlCraneliftValue,
+    operation: fn(f64, f64) -> f64,
+) -> i32 {
+    if left.is_null() || right.is_null() || out.is_null() {
+        return HL_RUNTIME_NULL_POINTER;
+    }
+    // SAFETY: null pointers were rejected; caller supplies valid slots.
+    let left = unsafe { *left };
+    let right = unsafe { *right };
+    if left.tag != HL_VALUE_NUMBER || right.tag != HL_VALUE_NUMBER {
+        return HL_RUNTIME_UNSUPPORTED_TAG;
+    }
+    if left.flags != 0 || right.flags != 0 {
+        return HL_RUNTIME_MALFORMED_VALUE;
+    }
+    let result = HlCraneliftValue::number(
+        operation(f64::from_bits(left.payload), f64::from_bits(right.payload))
+    );
+    unsafe { *out = result };
+    HL_RUNTIME_OK
+}
+
+macro_rules! number_helper {
+    ($name:ident, $operation:expr) => {
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $name(
+            left: *const HlCraneliftValue,
+            right: *const HlCraneliftValue,
+            out: *mut HlCraneliftValue,
+        ) -> i32 {
+            number_binary(left, right, out, $operation)
+        }
+    };
+}
+
+number_helper!(hl_cranelift_number_add, |a, b| a + b);
+number_helper!(hl_cranelift_number_sub, |a, b| a - b);
+number_helper!(hl_cranelift_number_mul, |a, b| a * b);
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_number_div(
+    left: *const HlCraneliftValue,
+    right: *const HlCraneliftValue,
+    out: *mut HlCraneliftValue,
+) -> i32 {
+    if left.is_null() || right.is_null() || out.is_null() {
+        return HL_RUNTIME_NULL_POINTER;
+    }
+    // SAFETY: null pointers were rejected; caller supplies valid slots.
+    let left = unsafe { *left };
+    let right = unsafe { *right };
+    if left.tag != HL_VALUE_NUMBER || right.tag != HL_VALUE_NUMBER {
+        return HL_RUNTIME_UNSUPPORTED_TAG;
+    }
+    if left.flags != 0 || right.flags != 0 {
+        return HL_RUNTIME_MALFORMED_VALUE;
+    }
+    let denominator = f64::from_bits(right.payload);
+    if denominator == 0.0 {
+        return HL_RUNTIME_DIVISION_BY_ZERO;
+    }
+    let result = HlCraneliftValue::number(f64::from_bits(left.payload) / denominator);
+    unsafe { *out = result };
+    HL_RUNTIME_OK
+}
+
+/// Opaque per-execution context. Its layout is private to this runtime.
+#[repr(C)]
+pub struct HlCraneliftContext {
+    max_eval_steps: u64,
+    eval_steps: u64,
+    max_heap_bytes: u64,
+    heap_bytes: u64,
+    strings: Vec<Vec<u8>>,
+    arrays: Vec<Vec<HlCraneliftValue>>,
+    maps: Vec<Vec<(HlCraneliftValue, HlCraneliftValue)>>,
+    error_code: i32,
+    error_len: usize,
+    error_message: [u8; 128],
+}
+
+impl HlCraneliftContext {
+    fn set_error(&mut self, code: i32, message: &[u8]) {
+        self.error_message = [0; 128];
+        self.error_len = message.len().min(self.error_message.len() - 1);
+        self.error_message[..self.error_len].copy_from_slice(&message[..self.error_len]);
+        self.error_code = code;
+    }
+}
+
+/// Create a context with an instruction budget. The output pointer is written
+/// only on success. A zero budget is rejected.
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_context_create(
+    max_eval_steps: u64,
+    max_heap_bytes: u64,
+    out_context: *mut *mut HlCraneliftContext,
+) -> i32 {
+    if out_context.is_null() {
+        return HL_RUNTIME_NULL_POINTER;
+    }
+    if max_eval_steps == 0 || max_heap_bytes == 0 {
+        return HL_RUNTIME_INVALID_LIMIT;
+    }
+    let layout = std::alloc::Layout::new::<HlCraneliftContext>();
+    // SAFETY: layout is valid and non-zero; allocation is initialized below.
+    let raw = unsafe { std::alloc::alloc(layout) };
+    if raw.is_null() {
+        return HL_RUNTIME_OUT_OF_MEMORY;
+    }
+    let context = raw.cast::<HlCraneliftContext>();
+    // SAFETY: raw points to a suitably aligned allocation for this context.
+    unsafe {
+        context.write(HlCraneliftContext {
+            max_eval_steps,
+            eval_steps: 0,
+            max_heap_bytes,
+            heap_bytes: 0,
+            strings: Vec::new(),
+            arrays: Vec::new(),
+            maps: Vec::new(),
+            error_code: HL_RUNTIME_OK,
+            error_len: 0,
+            error_message: [0; 128],
+        });
+        *out_context = context;
+    }
+    HL_RUNTIME_OK
+}
+
+/// Destroy a context created by hl_cranelift_context_create.
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_context_destroy(context: *mut HlCraneliftContext) -> i32 {
+    if context.is_null() {
+        return HL_RUNTIME_NULL_POINTER;
+    }
+    // SAFETY: caller must pass a live context returned by the create function,
+    // exactly once. The allocation layout matches the create function.
+    unsafe {
+        core::ptr::drop_in_place(context);
+        std::alloc::dealloc(context.cast::<u8>(), std::alloc::Layout::new::<HlCraneliftContext>());
+    }
+    HL_RUNTIME_OK
+}
+
+/// Consume one evaluation step or record a deterministic resource-limit error.
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_context_consume_step(
+    context: *mut HlCraneliftContext,
+) -> i32 {
+    if context.is_null() {
+        return HL_RUNTIME_NULL_POINTER;
+    }
+    // SAFETY: caller supplies a live, exclusively accessed context.
+    let context = unsafe { &mut *context };
+    if context.error_code != HL_RUNTIME_OK {
+        return context.error_code;
+    }
+    if context.eval_steps >= context.max_eval_steps {
+        context.set_error(HL_RUNTIME_RESOURCE_LIMIT, b"evaluation step budget exceeded");
+        return HL_RUNTIME_RESOURCE_LIMIT;
+    }
+    context.eval_steps += 1;
+    HL_RUNTIME_OK
+}
+
+/// Record a failure returned by a helper inside generated code.
+///
+/// Generated functions keep their scalar return ABI for this experimental phase;
+/// this sticky context error lets the outer invocation observe failures without
+/// confusing a fallback scalar with a successful result.
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_context_record_error(
+    context: *mut HlCraneliftContext,
+    error_code: i32,
+) -> i32 {
+    if context.is_null() { return HL_RUNTIME_NULL_POINTER; }
+    if error_code == HL_RUNTIME_OK { return HL_RUNTIME_OK; }
+    let context = unsafe { &mut *context };
+    if context.error_code == HL_RUNTIME_OK {
+        context.set_error(error_code, b"runtime helper failed in generated function");
+    }
+    context.error_code
+}
+
+/// Copy the last diagnostic into caller storage. On failure, output slots stay
+/// unchanged. The buffer must have room for the bytes plus a trailing NUL.
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_context_last_error(
+    context: *const HlCraneliftContext,
+    out_message: *mut u8,
+    capacity: usize,
+    out_length: *mut usize,
+    out_error_code: *mut i32,
+) -> i32 {
+    if context.is_null() || out_length.is_null() || out_error_code.is_null() {
+        return HL_RUNTIME_NULL_POINTER;
+    }
+    // SAFETY: caller supplies a live context and writable output slots.
+    let context = unsafe { &*context };
+    if out_message.is_null() || capacity < context.error_len + 1 {
+        return HL_RUNTIME_BUFFER_TOO_SMALL;
+    }
+    // SAFETY: capacity was checked and context.error_len is bounded by the
+    // fixed internal buffer; destination has capacity bytes.
+    unsafe {
+        core::ptr::copy_nonoverlapping(context.error_message.as_ptr(), out_message, context.error_len);
+        *out_message.add(context.error_len) = 0;
+        *out_length = context.error_len;
+        *out_error_code = context.error_code;
+    }
+    HL_RUNTIME_OK
+}
+
+fn string_bytes<'a>(context: &'a HlCraneliftContext, value: &HlCraneliftValue) -> Result<&'a [u8], i32> {
+    if value.tag != HL_VALUE_STRING { return Err(HL_RUNTIME_UNSUPPORTED_TAG); }
+    if value.flags != 0 || value.payload == 0 { return Err(HL_RUNTIME_MALFORMED_VALUE); }
+    let index = usize::try_from(value.payload - 1).map_err(|_| HL_RUNTIME_MALFORMED_VALUE)?;
+    context.strings.get(index).map(Vec::as_slice).ok_or(HL_RUNTIME_MALFORMED_VALUE)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_string_new(context: *mut HlCraneliftContext, bytes: *const u8, length: usize, out_value: *mut HlCraneliftValue) -> i32 {
+    if context.is_null() || out_value.is_null() || (bytes.is_null() && length != 0) { return HL_RUNTIME_NULL_POINTER; }
+    if length > isize::MAX as usize { return HL_RUNTIME_INVALID_LIMIT; }
+    let context = unsafe { &mut *context };
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
+    let input = if length == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(bytes, length) } };
+    if core::str::from_utf8(input).is_err() { return HL_RUNTIME_INVALID_UTF8; }
+    let Ok(length_u64) = u64::try_from(length) else { return HL_RUNTIME_INVALID_LIMIT; };
+    let descriptor_bytes = size_of::<Vec<u8>>() as u64;
+    let Some(charge) = length_u64.checked_add(descriptor_bytes) else {
+        return HL_RUNTIME_INVALID_LIMIT;
+    };
+    if charge > context.max_heap_bytes.saturating_sub(context.heap_bytes) {
+        context.set_error(HL_RUNTIME_RESOURCE_LIMIT, b"runtime string heap budget exceeded");
+        return HL_RUNTIME_RESOURCE_LIMIT;
+    }
+    if context.strings.try_reserve(1).is_err() { return HL_RUNTIME_OUT_OF_MEMORY; }
+    let mut owned = Vec::new();
+    if owned.try_reserve_exact(length).is_err() { return HL_RUNTIME_OUT_OF_MEMORY; }
+    owned.extend_from_slice(input);
+    let Some(handle) = context.strings.len().checked_add(1).and_then(|n| u64::try_from(n).ok()) else { return HL_RUNTIME_INVALID_LIMIT; };
+    context.strings.push(owned);
+    context.heap_bytes += charge;
+    unsafe { *out_value = HlCraneliftValue { tag: HL_VALUE_STRING, flags: 0, payload: handle }; }
+    HL_RUNTIME_OK
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_string_truthy(context: *const HlCraneliftContext, value: *const HlCraneliftValue, out_bool: *mut u8) -> i32 {
+    if context.is_null() || value.is_null() || out_bool.is_null() { return HL_RUNTIME_NULL_POINTER; }
+    let context = unsafe { &*context };
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
+    let value = unsafe { *value };
+    let bytes = match string_bytes(context, &value) { Ok(bytes) => bytes, Err(status) => return status };
+    unsafe { *out_bool = u8::from(!bytes.is_empty()); }
+    HL_RUNTIME_OK
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_string_equal(context: *const HlCraneliftContext, left: *const HlCraneliftValue, right: *const HlCraneliftValue, out_bool: *mut u8) -> i32 {
+    if context.is_null() || left.is_null() || right.is_null() || out_bool.is_null() { return HL_RUNTIME_NULL_POINTER; }
+    let context = unsafe { &*context };
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
+    let left = match string_bytes(context, unsafe { &*left }) { Ok(bytes) => bytes, Err(status) => return status };
+    let right = match string_bytes(context, unsafe { &*right }) { Ok(bytes) => bytes, Err(status) => return status };
+    unsafe { *out_bool = u8::from(left == right); }
+    HL_RUNTIME_OK
+}
+
+fn numeric_index(value: &HlCraneliftValue) -> Result<usize, i32> {
+    if value.tag != HL_VALUE_NUMBER { return Err(HL_RUNTIME_UNSUPPORTED_TAG); }
+    if value.flags != 0 { return Err(HL_RUNTIME_MALFORMED_VALUE); }
+    let number = f64::from_bits(value.payload);
+    if !number.is_finite() || number < 0.0 || number.fract() != 0.0 || number >= usize::MAX as f64 {
+        return Err(HL_RUNTIME_INVALID_INDEX);
+    }
+    Ok(number as usize)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_string_len(
+    context: *const HlCraneliftContext,
+    value: *const HlCraneliftValue,
+    out_length: *mut usize,
+) -> i32 {
+    if context.is_null() || value.is_null() || out_length.is_null() { return HL_RUNTIME_NULL_POINTER; }
+    let context = unsafe { &*context };
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
+    let bytes = match string_bytes(context, unsafe { &*value }) { Ok(bytes) => bytes, Err(status) => return status };
+    let string = core::str::from_utf8(bytes).expect("context strings are validated on creation");
+    unsafe { *out_length = string.chars().count(); }
+    HL_RUNTIME_OK
+}
+
+/// Index a string by Unicode scalar value, matching the interpreter's chars().nth().
+/// The selected character is copied into a new context-owned string handle.
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_string_index(
+    context: *mut HlCraneliftContext,
+    value: *const HlCraneliftValue,
+    index: *const HlCraneliftValue,
+    out_value: *mut HlCraneliftValue,
+) -> i32 {
+    if context.is_null() || value.is_null() || index.is_null() || out_value.is_null() {
+        return HL_RUNTIME_NULL_POINTER;
+    }
+    let context_ref = unsafe { &*context };
+    if context_ref.error_code != HL_RUNTIME_OK { return context_ref.error_code; }
+    let index = match numeric_index(unsafe { &*index }) { Ok(index) => index, Err(status) => return status };
+    let bytes = match string_bytes(context_ref, unsafe { &*value }) { Ok(bytes) => bytes, Err(status) => return status };
+    let string = core::str::from_utf8(bytes).expect("context strings are validated on creation");
+    let Some(character) = string.chars().nth(index) else { return HL_RUNTIME_OUT_OF_BOUNDS; };
+    let mut encoded = [0u8; 4];
+    let encoded = character.encode_utf8(&mut encoded);
+    hl_cranelift_string_new(context, encoded.as_ptr(), encoded.len(), out_value)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_string_copy(context: *const HlCraneliftContext, value: *const HlCraneliftValue, out_bytes: *mut u8, capacity: usize, out_length: *mut usize) -> i32 {
+    if context.is_null() || value.is_null() || out_length.is_null() { return HL_RUNTIME_NULL_POINTER; }
+    let context = unsafe { &*context };
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
+    let bytes = match string_bytes(context, unsafe { &*value }) { Ok(bytes) => bytes, Err(status) => return status };
+    if out_bytes.is_null() || capacity < bytes.len() { return HL_RUNTIME_BUFFER_TOO_SMALL; }
+    unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), out_bytes, bytes.len()); *out_length = bytes.len(); }
+    HL_RUNTIME_OK
+}
+fn array_items<'a>(
+    context: &'a HlCraneliftContext,
+    value: &HlCraneliftValue,
+) -> Result<&'a [HlCraneliftValue], i32> {
+    if value.tag != HL_VALUE_ARRAY { return Err(HL_RUNTIME_UNSUPPORTED_TAG); }
+    if value.flags != 0 || value.payload == 0 { return Err(HL_RUNTIME_MALFORMED_VALUE); }
+    let index = usize::try_from(value.payload - 1).map_err(|_| HL_RUNTIME_MALFORMED_VALUE)?;
+    context.arrays.get(index).map(Vec::as_slice).ok_or(HL_RUNTIME_MALFORMED_VALUE)
+}
+
+fn allocate_array(
+    context: &mut HlCraneliftContext,
+    values: Vec<HlCraneliftValue>,
+) -> Result<HlCraneliftValue, i32> {
+    let descriptor = size_of::<Vec<HlCraneliftValue>>() as u64;
+    let item_count = u64::try_from(values.len()).map_err(|_| HL_RUNTIME_INVALID_LIMIT)?;
+    let items_bytes = item_count
+        .checked_mul(size_of::<HlCraneliftValue>() as u64)
+        .ok_or(HL_RUNTIME_INVALID_LIMIT)?;
+    let charge = descriptor.checked_add(items_bytes).ok_or(HL_RUNTIME_INVALID_LIMIT)?;
+    if charge > context.max_heap_bytes.saturating_sub(context.heap_bytes) {
+        context.set_error(HL_RUNTIME_RESOURCE_LIMIT, b"runtime aggregate heap budget exceeded");
+        return Err(HL_RUNTIME_RESOURCE_LIMIT);
+    }
+    context.arrays.try_reserve(1).map_err(|_| HL_RUNTIME_OUT_OF_MEMORY)?;
+    let handle = context.arrays.len().checked_add(1)
+        .and_then(|n| u64::try_from(n).ok()).ok_or(HL_RUNTIME_INVALID_LIMIT)?;
+    context.arrays.push(values);
+    context.heap_bytes += charge;
+    Ok(HlCraneliftValue { tag: HL_VALUE_ARRAY, flags: 0, payload: handle })
+}
+
+fn map_entries<'a>(
+    context: &'a HlCraneliftContext,
+    value: &HlCraneliftValue,
+) -> Result<&'a [(HlCraneliftValue, HlCraneliftValue)], i32> {
+    if value.tag != HL_VALUE_MAP { return Err(HL_RUNTIME_UNSUPPORTED_TAG); }
+    if value.flags != 0 || value.payload == 0 { return Err(HL_RUNTIME_MALFORMED_VALUE); }
+    let index = usize::try_from(value.payload - 1).map_err(|_| HL_RUNTIME_MALFORMED_VALUE)?;
+    context.maps.get(index).map(Vec::as_slice).ok_or(HL_RUNTIME_MALFORMED_VALUE)
+}
+
+fn allocate_map(
+    context: &mut HlCraneliftContext,
+    entries: Vec<(HlCraneliftValue, HlCraneliftValue)>,
+) -> Result<HlCraneliftValue, i32> {
+    let descriptor = size_of::<Vec<(HlCraneliftValue, HlCraneliftValue)>>() as u64;
+    let entry_count = u64::try_from(entries.len()).map_err(|_| HL_RUNTIME_INVALID_LIMIT)?;
+    let entry_bytes = entry_count
+        .checked_mul(size_of::<(HlCraneliftValue, HlCraneliftValue)>() as u64)
+        .ok_or(HL_RUNTIME_INVALID_LIMIT)?;
+    let charge = descriptor.checked_add(entry_bytes).ok_or(HL_RUNTIME_INVALID_LIMIT)?;
+    if charge > context.max_heap_bytes.saturating_sub(context.heap_bytes) {
+        context.set_error(HL_RUNTIME_RESOURCE_LIMIT, b"runtime aggregate heap budget exceeded");
+        return Err(HL_RUNTIME_RESOURCE_LIMIT);
+    }
+    context.maps.try_reserve(1).map_err(|_| HL_RUNTIME_OUT_OF_MEMORY)?;
+    let handle = context.maps.len().checked_add(1)
+        .and_then(|n| u64::try_from(n).ok()).ok_or(HL_RUNTIME_INVALID_LIMIT)?;
+    context.maps.push(entries);
+    context.heap_bytes += charge;
+    Ok(HlCraneliftValue { tag: HL_VALUE_MAP, flags: 0, payload: handle })
+}
+
+fn clone_context_value(
+    context: &mut HlCraneliftContext,
+    value: HlCraneliftValue,
+    depth: usize,
+) -> Result<HlCraneliftValue, i32> {
+    if depth > 256 { return Err(HL_RUNTIME_RESOURCE_LIMIT); }
+    match value.tag {
+        HL_VALUE_NUMBER => {
+            if value.flags != 0 { Err(HL_RUNTIME_MALFORMED_VALUE) } else { Ok(value) }
+        }
+        HL_VALUE_BOOL => {
+            if value.flags != 0 || value.payload > 1 { Err(HL_RUNTIME_MALFORMED_VALUE) } else { Ok(value) }
+        }
+        HL_VALUE_STRING => {
+            string_bytes(context, &value)?;
+            Ok(value)
+        }
+        HL_VALUE_ARRAY => {
+            let index = usize::try_from(value.payload.checked_sub(1).ok_or(HL_RUNTIME_MALFORMED_VALUE)?)
+                .map_err(|_| HL_RUNTIME_MALFORMED_VALUE)?;
+            if value.flags != 0 || index >= context.arrays.len() { return Err(HL_RUNTIME_MALFORMED_VALUE); }
+            let source = &context.arrays[index];
+            let mut snapshot = Vec::new();
+            snapshot.try_reserve_exact(source.len()).map_err(|_| HL_RUNTIME_OUT_OF_MEMORY)?;
+            snapshot.extend_from_slice(source);
+            let mut cloned = Vec::new();
+            cloned.try_reserve_exact(snapshot.len()).map_err(|_| HL_RUNTIME_OUT_OF_MEMORY)?;
+            for item in snapshot {
+                cloned.push(clone_context_value(context, item, depth + 1)?);
+            }
+            allocate_array(context, cloned)
+        }
+        HL_VALUE_MAP => {
+            let index = usize::try_from(value.payload.checked_sub(1).ok_or(HL_RUNTIME_MALFORMED_VALUE)?)
+                .map_err(|_| HL_RUNTIME_MALFORMED_VALUE)?;
+            if value.flags != 0 || index >= context.maps.len() { return Err(HL_RUNTIME_MALFORMED_VALUE); }
+            let source = &context.maps[index];
+            let mut snapshot = Vec::new();
+            snapshot.try_reserve_exact(source.len()).map_err(|_| HL_RUNTIME_OUT_OF_MEMORY)?;
+            snapshot.extend_from_slice(source);
+            let mut cloned = Vec::new();
+            cloned.try_reserve_exact(snapshot.len()).map_err(|_| HL_RUNTIME_OUT_OF_MEMORY)?;
+            for (key, item) in snapshot {
+                let key = clone_context_value(context, key, depth + 1)?;
+                let item = clone_context_value(context, item, depth + 1)?;
+                cloned.push((key, item));
+            }
+            allocate_map(context, cloned)
+        }
+        _ => Err(HL_RUNTIME_UNSUPPORTED_TAG),
+    }
+}
+
+/// Construct an array with value-copy semantics. Nested arrays are deep-cloned;
+/// immutable string handles may be shared for the lifetime of the context.
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_array_new(
+    context: *mut HlCraneliftContext,
+    items: *const HlCraneliftValue,
+    length: usize,
+    out_array: *mut HlCraneliftValue,
+) -> i32 {
+    if context.is_null() || out_array.is_null() || (items.is_null() && length != 0) {
+        return HL_RUNTIME_NULL_POINTER;
+    }
+    if length > (isize::MAX as usize) / size_of::<HlCraneliftValue>() { return HL_RUNTIME_INVALID_LIMIT; }
+    let context = unsafe { &mut *context };
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
+    let input = if length == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(items, length) } };
+    let checkpoint_arrays = context.arrays.len();
+    let checkpoint_heap = context.heap_bytes;
+    let mut values = Vec::new();
+    if values.try_reserve_exact(length).is_err() { return HL_RUNTIME_OUT_OF_MEMORY; }
+    for item in input {
+        match clone_context_value(context, *item, 0) {
+            Ok(value) => values.push(value),
+            Err(status) => {
+                context.arrays.truncate(checkpoint_arrays);
+                context.heap_bytes = checkpoint_heap;
+                return status;
+            }
+        }
+    }
+    match allocate_array(context, values) {
+        Ok(array) => { unsafe { *out_array = array; } HL_RUNTIME_OK }
+        Err(status) => {
+            context.arrays.truncate(checkpoint_arrays);
+            context.heap_bytes = checkpoint_heap;
+            status
+        }
+    }
+}
+
+/// Deep-copy an array, matching the interpreter's Vec<Value> clone semantics.
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_array_clone(
+    context: *mut HlCraneliftContext,
+    array: *const HlCraneliftValue,
+    out_array: *mut HlCraneliftValue,
+) -> i32 {
+    if context.is_null() || array.is_null() || out_array.is_null() { return HL_RUNTIME_NULL_POINTER; }
+    let context = unsafe { &mut *context };
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
+    let checkpoint_arrays = context.arrays.len();
+    let checkpoint_heap = context.heap_bytes;
+    match clone_context_value(context, unsafe { *array }, 0) {
+        Ok(clone) => { unsafe { *out_array = clone; } HL_RUNTIME_OK }
+        Err(status) => {
+            context.arrays.truncate(checkpoint_arrays);
+            context.heap_bytes = checkpoint_heap;
+            status
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_array_len(
+    context: *const HlCraneliftContext,
+    array: *const HlCraneliftValue,
+    out_length: *mut usize,
+) -> i32 {
+    if context.is_null() || array.is_null() || out_length.is_null() { return HL_RUNTIME_NULL_POINTER; }
+    let context = unsafe { &*context };
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
+    let items = match array_items(context, unsafe { &*array }) { Ok(items) => items, Err(status) => return status };
+    unsafe { *out_length = items.len(); }
+    HL_RUNTIME_OK
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_array_truthy(
+    context: *const HlCraneliftContext,
+    array: *const HlCraneliftValue,
+    out_bool: *mut u8,
+) -> i32 {
+    if context.is_null() || array.is_null() || out_bool.is_null() { return HL_RUNTIME_NULL_POINTER; }
+    let context = unsafe { &*context };
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
+    if let Err(status) = array_items(context, unsafe { &*array }) { return status; }
+    unsafe { *out_bool = 1; }
+    HL_RUNTIME_OK
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_array_get(
+    context: *mut HlCraneliftContext,
+    array: *const HlCraneliftValue,
+    index: *const HlCraneliftValue,
+    out_value: *mut HlCraneliftValue,
+) -> i32 {
+    if context.is_null() || array.is_null() || index.is_null() || out_value.is_null() {
+        return HL_RUNTIME_NULL_POINTER;
+    }
+    let context = unsafe { &mut *context };
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
+    let index = match numeric_index(unsafe { &*index }) { Ok(index) => index, Err(status) => return status };
+    let items = match array_items(context, unsafe { &*array }) { Ok(items) => items, Err(status) => return status };
+    let Some(item) = items.get(index).copied() else { return HL_RUNTIME_OUT_OF_BOUNDS; };
+    let checkpoint_arrays = context.arrays.len();
+    let checkpoint_heap = context.heap_bytes;
+    match clone_context_value(context, item, 0) {
+        Ok(value) => { unsafe { *out_value = value; } HL_RUNTIME_OK }
+        Err(status) => {
+            context.arrays.truncate(checkpoint_arrays);
+            context.heap_bytes = checkpoint_heap;
+            status
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_array_set(
+    context: *mut HlCraneliftContext,
+    array: *const HlCraneliftValue,
+    index: *const HlCraneliftValue,
+    value: *const HlCraneliftValue,
+) -> i32 {
+    if context.is_null() || array.is_null() || index.is_null() || value.is_null() {
+        return HL_RUNTIME_NULL_POINTER;
+    }
+    let context = unsafe { &mut *context };
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
+    let array_value = unsafe { *array };
+    let array_index = match numeric_index(unsafe { &*index }) { Ok(index) => index, Err(status) => return status };
+    if array_value.tag != HL_VALUE_ARRAY { return HL_RUNTIME_UNSUPPORTED_TAG; }
+    if array_value.flags != 0 || array_value.payload == 0 { return HL_RUNTIME_MALFORMED_VALUE; }
+    let handle = match usize::try_from(array_value.payload - 1) {
+        Ok(handle) if handle < context.arrays.len() => handle,
+        _ => return HL_RUNTIME_MALFORMED_VALUE,
+    };
+    if array_index >= context.arrays[handle].len() { return HL_RUNTIME_OUT_OF_BOUNDS; }
+    let checkpoint_arrays = context.arrays.len();
+    let checkpoint_heap = context.heap_bytes;
+    let cloned = match clone_context_value(context, unsafe { *value }, 0) {
+        Ok(value) => value,
+        Err(status) => {
+            context.arrays.truncate(checkpoint_arrays);
+            context.heap_bytes = checkpoint_heap;
+            return status;
+        }
+    };
+    context.arrays[handle][array_index] = cloned;
+    HL_RUNTIME_OK
+}
+
+fn context_values_equal(
+    context: &HlCraneliftContext,
+    left: HlCraneliftValue,
+    right: HlCraneliftValue,
+    depth: usize,
+) -> Result<bool, i32> {
+    if depth > 256 { return Err(HL_RUNTIME_RESOURCE_LIMIT); }
+    if left.tag != right.tag { return Ok(false); }
+    match left.tag {
+        HL_VALUE_NUMBER => {
+            if left.flags != 0 || right.flags != 0 { return Err(HL_RUNTIME_MALFORMED_VALUE); }
+            Ok(f64::from_bits(left.payload) == f64::from_bits(right.payload))
+        }
+        HL_VALUE_BOOL => {
+            if left.flags != 0 || right.flags != 0 || left.payload > 1 || right.payload > 1 {
+                return Err(HL_RUNTIME_MALFORMED_VALUE);
+            }
+            Ok(left.payload == right.payload)
+        }
+        HL_VALUE_STRING => {
+            Ok(string_bytes(context, &left)? == string_bytes(context, &right)?)
+        }
+        HL_VALUE_ARRAY => {
+            if left.flags != 0 || right.flags != 0 { return Err(HL_RUNTIME_MALFORMED_VALUE); }
+            let left_items = array_items(context, &left)?;
+            let right_items = array_items(context, &right)?;
+            if left.payload == right.payload { return Ok(true); }
+            if left_items.len() != right_items.len() { return Ok(false); }
+            for (left_item, right_item) in left_items.iter().copied().zip(right_items.iter().copied()) {
+                if !context_values_equal(context, left_item, right_item, depth + 1)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        HL_VALUE_MAP => {
+            if left.flags != 0 || right.flags != 0 { return Err(HL_RUNTIME_MALFORMED_VALUE); }
+            let left_entries = map_entries(context, &left)?;
+            let right_entries = map_entries(context, &right)?;
+            if left.payload == right.payload { return Ok(true); }
+            if left_entries.len() != right_entries.len() { return Ok(false); }
+            for ((left_key, left_value), (right_key, right_value)) in
+                left_entries.iter().copied().zip(right_entries.iter().copied())
+            {
+                if !context_values_equal(context, left_key, right_key, depth + 1)?
+                    || !context_values_equal(context, left_value, right_value, depth + 1)?
+                {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        _ => Err(HL_RUNTIME_UNSUPPORTED_TAG),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_value_equal_context(
+    context: *const HlCraneliftContext,
+    left: *const HlCraneliftValue,
+    right: *const HlCraneliftValue,
+    out_bool: *mut u8,
+) -> i32 {
+    if context.is_null() || left.is_null() || right.is_null() || out_bool.is_null() {
+        return HL_RUNTIME_NULL_POINTER;
+    }
+    let context = unsafe { &*context };
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
+    match context_values_equal(context, unsafe { *left }, unsafe { *right }, 0) {
+        Ok(equal) => {
+            unsafe { *out_bool = u8::from(equal); }
+            HL_RUNTIME_OK
+        }
+        Err(status) => status,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_map_new(
+    context: *mut HlCraneliftContext,
+    entries: *const HlCraneliftMapEntry,
+    length: usize,
+    out_map: *mut HlCraneliftValue,
+) -> i32 {
+    if context.is_null() || out_map.is_null() || (entries.is_null() && length != 0) {
+        return HL_RUNTIME_NULL_POINTER;
+    }
+    if length > (isize::MAX as usize) / size_of::<HlCraneliftMapEntry>() {
+        return HL_RUNTIME_INVALID_LIMIT;
+    }
+    let context = unsafe { &mut *context };
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
+    let input = if length == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(entries, length) } };
+    let checkpoint_arrays = context.arrays.len();
+    let checkpoint_maps = context.maps.len();
+    let checkpoint_heap = context.heap_bytes;
+    let mut values = Vec::new();
+    if values.try_reserve_exact(length).is_err() { return HL_RUNTIME_OUT_OF_MEMORY; }
+    for entry in input {
+        let key = match clone_context_value(context, entry.key, 0) {
+            Ok(value) => value,
+            Err(status) => {
+                context.arrays.truncate(checkpoint_arrays);
+                context.maps.truncate(checkpoint_maps);
+                context.heap_bytes = checkpoint_heap;
+                return status;
+            }
+        };
+        let value = match clone_context_value(context, entry.value, 0) {
+            Ok(value) => value,
+            Err(status) => {
+                context.arrays.truncate(checkpoint_arrays);
+                context.maps.truncate(checkpoint_maps);
+                context.heap_bytes = checkpoint_heap;
+                return status;
+            }
+        };
+        values.push((key, value));
+    }
+    match allocate_map(context, values) {
+        Ok(map) => { unsafe { *out_map = map; } HL_RUNTIME_OK }
+        Err(status) => {
+            context.arrays.truncate(checkpoint_arrays);
+            context.maps.truncate(checkpoint_maps);
+            context.heap_bytes = checkpoint_heap;
+            status
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_map_clone(
+    context: *mut HlCraneliftContext,
+    map: *const HlCraneliftValue,
+    out_map: *mut HlCraneliftValue,
+) -> i32 {
+    if context.is_null() || map.is_null() || out_map.is_null() { return HL_RUNTIME_NULL_POINTER; }
+    let context = unsafe { &mut *context };
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
+    let checkpoint_arrays = context.arrays.len();
+    let checkpoint_maps = context.maps.len();
+    let checkpoint_heap = context.heap_bytes;
+    match clone_context_value(context, unsafe { *map }, 0) {
+        Ok(clone) => { unsafe { *out_map = clone; } HL_RUNTIME_OK }
+        Err(status) => {
+            context.arrays.truncate(checkpoint_arrays);
+            context.maps.truncate(checkpoint_maps);
+            context.heap_bytes = checkpoint_heap;
+            status
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_map_len(
+    context: *const HlCraneliftContext,
+    map: *const HlCraneliftValue,
+    out_length: *mut usize,
+) -> i32 {
+    if context.is_null() || map.is_null() || out_length.is_null() { return HL_RUNTIME_NULL_POINTER; }
+    let context = unsafe { &*context };
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
+    let entries = match map_entries(context, unsafe { &*map }) { Ok(entries) => entries, Err(status) => return status };
+    unsafe { *out_length = entries.len(); }
+    HL_RUNTIME_OK
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_map_truthy(
+    context: *const HlCraneliftContext,
+    map: *const HlCraneliftValue,
+    out_bool: *mut u8,
+) -> i32 {
+    if context.is_null() || map.is_null() || out_bool.is_null() { return HL_RUNTIME_NULL_POINTER; }
+    let context = unsafe { &*context };
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
+    if let Err(status) = map_entries(context, unsafe { &*map }) { return status; }
+    unsafe { *out_bool = 1; }
+    HL_RUNTIME_OK
+}
+
+/// Lookup returns a deep clone of the value; the first matching key wins,
+/// preserving the interpreter's ordered Vec<(Value, Value)> semantics.
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_map_get(
+    context: *mut HlCraneliftContext,
+    map: *const HlCraneliftValue,
+    key: *const HlCraneliftValue,
+    out_value: *mut HlCraneliftValue,
+) -> i32 {
+    if context.is_null() || map.is_null() || key.is_null() || out_value.is_null() {
+        return HL_RUNTIME_NULL_POINTER;
+    }
+    let context = unsafe { &mut *context };
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
+    let entries = match map_entries(context, unsafe { &*map }) { Ok(entries) => entries, Err(status) => return status };
+    let mut found = None;
+    for (candidate, value) in entries.iter().copied() {
+        match context_values_equal(context, candidate, unsafe { *key }, 0) {
+            Ok(true) => { found = Some(value); break; }
+            Ok(false) => {}
+            Err(status) => return status,
+        }
+    }
+    let Some(value) = found else { return HL_RUNTIME_KEY_NOT_FOUND; };
+    let checkpoint_arrays = context.arrays.len();
+    let checkpoint_maps = context.maps.len();
+    let checkpoint_heap = context.heap_bytes;
+    match clone_context_value(context, value, 0) {
+        Ok(value) => { unsafe { *out_value = value; } HL_RUNTIME_OK }
+        Err(status) => {
+            context.arrays.truncate(checkpoint_arrays);
+            context.maps.truncate(checkpoint_maps);
+            context.heap_bytes = checkpoint_heap;
+            status
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hl_cranelift_map_set(
+    context: *mut HlCraneliftContext,
+    map: *const HlCraneliftValue,
+    key: *const HlCraneliftValue,
+    value: *const HlCraneliftValue,
+) -> i32 {
+    if context.is_null() || map.is_null() || key.is_null() || value.is_null() {
+        return HL_RUNTIME_NULL_POINTER;
+    }
+    let context = unsafe { &mut *context };
+    if context.error_code != HL_RUNTIME_OK { return context.error_code; }
+    let map_value = unsafe { *map };
+    if map_value.tag != HL_VALUE_MAP { return HL_RUNTIME_UNSUPPORTED_TAG; }
+    if map_value.flags != 0 || map_value.payload == 0 { return HL_RUNTIME_MALFORMED_VALUE; }
+    let handle = match usize::try_from(map_value.payload - 1) {
+        Ok(handle) if handle < context.maps.len() => handle,
+        _ => return HL_RUNTIME_MALFORMED_VALUE,
+    };
+    let key_value = unsafe { *key };
+    let mut existing = None;
+    for (index, (candidate, _)) in context.maps[handle].iter().copied().enumerate() {
+        match context_values_equal(context, candidate, key_value, 0) {
+            Ok(true) => { existing = Some(index); break; }
+            Ok(false) => {}
+            Err(status) => return status,
+        }
+    }
+
+    let checkpoint_arrays = context.arrays.len();
+    let checkpoint_maps = context.maps.len();
+    let checkpoint_heap = context.heap_bytes;
+    if let Some(index) = existing {
+        let cloned_value = match clone_context_value(context, unsafe { *value }, 0) {
+            Ok(value) => value,
+            Err(status) => {
+                context.arrays.truncate(checkpoint_arrays);
+                context.maps.truncate(checkpoint_maps);
+                context.heap_bytes = checkpoint_heap;
+                return status;
+            }
+        };
+        context.maps[handle][index].1 = cloned_value;
+        return HL_RUNTIME_OK;
+    }
+
+    let entry_charge = size_of::<(HlCraneliftValue, HlCraneliftValue)>() as u64;
+    if entry_charge > context.max_heap_bytes.saturating_sub(context.heap_bytes) {
+        context.set_error(HL_RUNTIME_RESOURCE_LIMIT, b"runtime aggregate heap budget exceeded");
+        return HL_RUNTIME_RESOURCE_LIMIT;
+    }
+    if context.maps[handle].try_reserve(1).is_err() { return HL_RUNTIME_OUT_OF_MEMORY; }
+    let cloned_key = match clone_context_value(context, key_value, 0) {
+        Ok(value) => value,
+        Err(status) => {
+            context.arrays.truncate(checkpoint_arrays);
+            context.maps.truncate(checkpoint_maps);
+            context.heap_bytes = checkpoint_heap;
+            return status;
+        }
+    };
+    let cloned_value = match clone_context_value(context, unsafe { *value }, 0) {
+        Ok(value) => value,
+        Err(status) => {
+            context.arrays.truncate(checkpoint_arrays);
+            context.maps.truncate(checkpoint_maps);
+            context.heap_bytes = checkpoint_heap;
+            return status;
+        }
+    };
+    if entry_charge > context.max_heap_bytes.saturating_sub(context.heap_bytes) {
+        context.arrays.truncate(checkpoint_arrays);
+        context.maps.truncate(checkpoint_maps);
+        context.heap_bytes = checkpoint_heap;
+        context.set_error(HL_RUNTIME_RESOURCE_LIMIT, b"runtime aggregate heap budget exceeded");
+        return HL_RUNTIME_RESOURCE_LIMIT;
+    }
+    context.maps[handle].push((cloned_key, cloned_value));
+    context.heap_bytes += entry_charge;
+    HL_RUNTIME_OK
+}
+
+const _: () = {
+    assert!(size_of::<HlCraneliftValue>() == 16);
+    assert!(align_of::<HlCraneliftValue>() == 8);
+    assert!(offset_of!(HlCraneliftValue, tag) == 0);
+    assert!(offset_of!(HlCraneliftValue, flags) == 4);
+    assert!(offset_of!(HlCraneliftValue, payload) == 8);
+    assert!(size_of::<HlCraneliftMapEntry>() == 32);
+    assert!(align_of::<HlCraneliftMapEntry>() == 8);
+    assert!(offset_of!(HlCraneliftMapEntry, key) == 0);
+    assert!(offset_of!(HlCraneliftMapEntry, value) == 16);
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn c_layout_is_fixed() {
+        assert_eq!(size_of::<HlCraneliftValue>(), 16);
+        assert_eq!(align_of::<HlCraneliftValue>(), 8);
+        assert_eq!(offset_of!(HlCraneliftValue, tag), 0);
+        assert_eq!(offset_of!(HlCraneliftValue, flags), 4);
+        assert_eq!(offset_of!(HlCraneliftValue, payload), 8);
+        assert_eq!(size_of::<HlCraneliftMapEntry>(), 32);
+        assert_eq!(align_of::<HlCraneliftMapEntry>(), 8);
+        assert_eq!(offset_of!(HlCraneliftMapEntry, key), 0);
+        assert_eq!(offset_of!(HlCraneliftMapEntry, value), 16);
+    }
+
+    #[test]
+    fn truthiness_matches_interpreter_scalar_rules() {
+        for (value, expected) in [
+            (HlCraneliftValue::number(0.0), 0),
+            (HlCraneliftValue::number(-0.0), 0),
+            (HlCraneliftValue::number(2.0), 1),
+            (HlCraneliftValue::number(f64::NAN), 1),
+            (HlCraneliftValue::boolean(false), 0),
+            (HlCraneliftValue::boolean(true), 1),
+        ] {
+            let mut actual = 9;
+            assert_eq!(hl_cranelift_value_truthy(&value, &mut actual), HL_RUNTIME_OK);
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
+    fn equality_matches_number_and_boolean_semantics() {
+        let cases = [
+            (HlCraneliftValue::number(2.0), HlCraneliftValue::number(2.0), 1),
+            (HlCraneliftValue::number(0.0), HlCraneliftValue::number(-0.0), 1),
+            (HlCraneliftValue::number(f64::NAN), HlCraneliftValue::number(f64::NAN), 0),
+            (HlCraneliftValue::boolean(true), HlCraneliftValue::boolean(true), 1),
+            (HlCraneliftValue::boolean(true), HlCraneliftValue::boolean(false), 0),
+            (HlCraneliftValue::boolean(true), HlCraneliftValue::number(1.0), 0),
+        ];
+        for (left, right, expected) in cases {
+            let mut actual = 9;
+            assert_eq!(hl_cranelift_value_equal(&left, &right, &mut actual), HL_RUNTIME_OK);
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
+    fn number_arithmetic_writes_typed_results() {
+        let left = HlCraneliftValue::number(6.0);
+        let right = HlCraneliftValue::number(7.0);
+        let mut out = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_number_add(&left, &right, &mut out), HL_RUNTIME_OK);
+        assert_eq!(out.as_number(), Some(13.0));
+        assert_eq!(hl_cranelift_number_sub(&left, &right, &mut out), HL_RUNTIME_OK);
+        assert_eq!(out.as_number(), Some(-1.0));
+        assert_eq!(hl_cranelift_number_mul(&left, &right, &mut out), HL_RUNTIME_OK);
+        assert_eq!(out.as_number(), Some(42.0));
+        assert_eq!(hl_cranelift_number_div(&left, &right, &mut out), HL_RUNTIME_OK);
+        assert_eq!(out.as_number(), Some(6.0 / 7.0));
+
+        let zero = HlCraneliftValue::number(-0.0);
+        let before = out;
+        assert_eq!(hl_cranelift_number_div(&left, &zero, &mut out), HL_RUNTIME_DIVISION_BY_ZERO);
+        assert_eq!(out, before);
+    }
+
+    #[test]
+    fn failures_leave_output_unchanged() {
+        let boolean = HlCraneliftValue::boolean(true);
+        let number = HlCraneliftValue::number(1.0);
+        let mut output = HlCraneliftValue::number(123.0);
+        let before = output;
+        assert_eq!(hl_cranelift_number_add(&boolean, &number, &mut output), HL_RUNTIME_UNSUPPORTED_TAG);
+        assert_eq!(output, before);
+
+        let malformed = HlCraneliftValue { tag: HL_VALUE_BOOL, flags: 0, payload: 2 };
+        let mut truth = 77;
+        assert_eq!(hl_cranelift_value_truthy(&malformed, &mut truth), HL_RUNTIME_MALFORMED_VALUE);
+        assert_eq!(truth, 77);
+    }
+
+    #[test]
+    fn context_enforces_step_budget_and_returns_diagnostic() {
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(2, 1024, &mut context), HL_RUNTIME_OK);
+        assert!(!context.is_null());
+        assert_eq!(hl_cranelift_context_consume_step(context), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_context_consume_step(context), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_context_consume_step(context), HL_RUNTIME_RESOURCE_LIMIT);
+
+        let mut message = [0u8; 128];
+        let mut length = 0usize;
+        let mut error_code = 0i32;
+        assert_eq!(
+            hl_cranelift_context_last_error(context, message.as_mut_ptr(), message.len(), &mut length, &mut error_code),
+            HL_RUNTIME_OK
+        );
+        assert_eq!(error_code, HL_RUNTIME_RESOURCE_LIMIT);
+        assert_eq!(&message[..length], b"evaluation step budget exceeded");
+        assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
+    }
+
+    #[test]
+    fn context_creation_failure_preserves_output_pointer() {
+        let sentinel = 1usize as *mut HlCraneliftContext;
+        let mut context = sentinel;
+        assert_eq!(hl_cranelift_context_create(0, 1024, &mut context), HL_RUNTIME_INVALID_LIMIT);
+        assert_eq!(context, sentinel);
+        assert_eq!(hl_cranelift_context_create(1, 1024, core::ptr::null_mut()), HL_RUNTIME_NULL_POINTER);
+    }
+
+    #[test]
+    fn context_error_buffer_failure_preserves_outputs() {
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(1, 1024, &mut context), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_context_consume_step(context), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_context_consume_step(context), HL_RUNTIME_RESOURCE_LIMIT);
+        let mut byte = 0x55;
+        let mut length = 77usize;
+        let mut code = 88i32;
+        assert_eq!(
+            hl_cranelift_context_last_error(context, &mut byte, 1, &mut length, &mut code),
+            HL_RUNTIME_BUFFER_TOO_SMALL
+        );
+        assert_eq!(byte, 0x55);
+        assert_eq!(length, 77);
+        assert_eq!(code, 88);
+        assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
+    }
+
+    #[test]
+    fn strings_preserve_embedded_nul_and_have_value_semantics() {
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(100, 128, &mut context), HL_RUNTIME_OK);
+        let source = [b'A', 0, b'B'];
+        let mut first = HlCraneliftValue::boolean(false);
+        let mut second = HlCraneliftValue::number(99.0);
+        assert_eq!(hl_cranelift_string_new(context, source.as_ptr(), source.len(), &mut first), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_string_new(context, source.as_ptr(), source.len(), &mut second), HL_RUNTIME_OK);
+
+        let mut equal = 0u8;
+        assert_eq!(hl_cranelift_string_equal(context, &first, &second, &mut equal), HL_RUNTIME_OK);
+        assert_eq!(equal, 1);
+        let mut truthy = 0u8;
+        assert_eq!(hl_cranelift_string_truthy(context, &first, &mut truthy), HL_RUNTIME_OK);
+        assert_eq!(truthy, 1);
+
+        let mut copied = [0u8; 3];
+        let mut copied_len = 0usize;
+        assert_eq!(
+            hl_cranelift_string_copy(context, &first, copied.as_mut_ptr(), copied.len(), &mut copied_len),
+            HL_RUNTIME_OK
+        );
+        assert_eq!(copied_len, 3);
+        assert_eq!(copied, source);
+
+        let mut empty = HlCraneliftValue::number(1.0);
+        assert_eq!(hl_cranelift_string_new(context, core::ptr::null(), 0, &mut empty), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_string_truthy(context, &empty, &mut truthy), HL_RUNTIME_OK);
+        assert_eq!(truthy, 0);
+        assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
+    }
+
+    #[test]
+    fn strings_reject_invalid_utf8_and_enforce_heap_budget_atomically() {
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(100, (size_of::<Vec<u8>>() as u64) + 3, &mut context), HL_RUNTIME_OK);
+        let valid = [b'a', b'b', b'c'];
+        let mut output = HlCraneliftValue::number(77.0);
+        assert_eq!(hl_cranelift_string_new(context, valid.as_ptr(), valid.len(), &mut output), HL_RUNTIME_OK);
+        let before = output;
+
+        let invalid = [0xC3u8, 0x28u8];
+        assert_eq!(hl_cranelift_string_new(context, invalid.as_ptr(), invalid.len(), &mut output), HL_RUNTIME_INVALID_UTF8);
+        assert_eq!(output, before);
+
+        let extra = [b'x'];
+        assert_eq!(hl_cranelift_string_new(context, extra.as_ptr(), extra.len(), &mut output), HL_RUNTIME_RESOURCE_LIMIT);
+        assert_eq!(output, before);
+        assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
+    }
+
+    #[test]
+    fn string_length_and_index_use_unicode_scalar_values() {
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(100, 256, &mut context), HL_RUNTIME_OK);
+        let source = "ñA";
+        let mut value = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_string_new(context, source.as_ptr(), source.len(), &mut value), HL_RUNTIME_OK);
+        let mut length = 0usize;
+        assert_eq!(hl_cranelift_string_len(context, &value, &mut length), HL_RUNTIME_OK);
+        assert_eq!(length, 2);
+
+        let zero = HlCraneliftValue::number(0.0);
+        let one = HlCraneliftValue::number(1.0);
+        let mut first = HlCraneliftValue::boolean(false);
+        let mut second = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_string_index(context, &value, &zero, &mut first), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_string_index(context, &value, &one, &mut second), HL_RUNTIME_OK);
+        let mut first_bytes = [0u8; 4];
+        let mut first_length = 0usize;
+        assert_eq!(hl_cranelift_string_copy(context, &first, first_bytes.as_mut_ptr(), first_bytes.len(), &mut first_length), HL_RUNTIME_OK);
+        assert_eq!(&first_bytes[..first_length], "ñ".as_bytes());
+        let mut second_bytes = [0u8; 4];
+        let mut second_length = 0usize;
+        assert_eq!(hl_cranelift_string_copy(context, &second, second_bytes.as_mut_ptr(), second_bytes.len(), &mut second_length), HL_RUNTIME_OK);
+        assert_eq!(&second_bytes[..second_length], b"A");
+
+        let out_of_range = HlCraneliftValue::number(2.0);
+        let before = first;
+        assert_eq!(hl_cranelift_string_index(context, &value, &out_of_range, &mut first), HL_RUNTIME_OUT_OF_BOUNDS);
+        assert_eq!(first, before);
+        assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
+    }
+
+    #[test]
+    fn string_copy_small_buffer_preserves_outputs() {
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(10, 64, &mut context), HL_RUNTIME_OK);
+        let source = b"abc";
+        let mut value = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_string_new(context, source.as_ptr(), source.len(), &mut value), HL_RUNTIME_OK);
+        let mut byte = 0x55;
+        let mut length = 77usize;
+        assert_eq!(
+            hl_cranelift_string_copy(context, &value, &mut byte, 1, &mut length),
+            HL_RUNTIME_BUFFER_TOO_SMALL
+        );
+        assert_eq!(byte, 0x55);
+        assert_eq!(length, 77);
+        assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
+    }
+
+    #[test]
+    fn arrays_support_heterogeneous_values_and_deep_copy_semantics() {
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(100, 4096, &mut context), HL_RUNTIME_OK);
+        let string_bytes = b"item";
+        let mut string_value = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_string_new(context, string_bytes.as_ptr(), string_bytes.len(), &mut string_value), HL_RUNTIME_OK);
+        let items = [
+            HlCraneliftValue::number(1.0),
+            HlCraneliftValue::boolean(true),
+            string_value,
+        ];
+        let mut array = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_array_new(context, items.as_ptr(), items.len(), &mut array), HL_RUNTIME_OK);
+
+        let mut length = 0usize;
+        assert_eq!(hl_cranelift_array_len(context, &array, &mut length), HL_RUNTIME_OK);
+        assert_eq!(length, 3);
+        let mut truthy = 0u8;
+        assert_eq!(hl_cranelift_array_truthy(context, &array, &mut truthy), HL_RUNTIME_OK);
+        assert_eq!(truthy, 1);
+
+        let zero = HlCraneliftValue::number(0.0);
+        let mut first = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_array_get(context, &array, &zero, &mut first), HL_RUNTIME_OK);
+        assert_eq!(first.as_number(), Some(1.0));
+        let replacement = HlCraneliftValue::number(9.0);
+        assert_eq!(hl_cranelift_array_set(context, &array, &zero, &replacement), HL_RUNTIME_OK);
+
+        let mut clone = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_array_clone(context, &array, &mut clone), HL_RUNTIME_OK);
+        let mut equal_before_mutation = 0u8;
+        assert_eq!(hl_cranelift_value_equal_context(context, &array, &clone, &mut equal_before_mutation), HL_RUNTIME_OK);
+        assert_eq!(equal_before_mutation, 1);
+        let eight = HlCraneliftValue::number(8.0);
+        assert_eq!(hl_cranelift_array_set(context, &array, &zero, &eight), HL_RUNTIME_OK);
+        let mut cloned_first = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_array_get(context, &clone, &zero, &mut cloned_first), HL_RUNTIME_OK);
+        assert_eq!(cloned_first.as_number(), Some(9.0));
+
+        let mut equal = 0u8;
+        assert_eq!(hl_cranelift_value_equal_context(context, &array, &clone, &mut equal), HL_RUNTIME_OK);
+        assert_eq!(equal, 0);
+        let mut last = HlCraneliftValue::boolean(false);
+        let two = HlCraneliftValue::number(2.0);
+        assert_eq!(hl_cranelift_array_get(context, &array, &two, &mut last), HL_RUNTIME_OK);
+        assert_eq!(last, string_value);
+
+        let out_of_range = HlCraneliftValue::number(3.0);
+        let before = last;
+        assert_eq!(hl_cranelift_array_get(context, &array, &out_of_range, &mut last), HL_RUNTIME_OUT_OF_BOUNDS);
+        assert_eq!(last, before);
+        assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
+    }
+
+    #[test]
+    fn nested_arrays_are_deep_cloned_on_construction_and_get() {
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(100, 4096, &mut context), HL_RUNTIME_OK);
+        let one = HlCraneliftValue::number(1.0);
+        let mut inner = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_array_new(context, &one, 1, &mut inner), HL_RUNTIME_OK);
+        let mut outer = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_array_new(context, &inner, 1, &mut outer), HL_RUNTIME_OK);
+
+        let zero = HlCraneliftValue::number(0.0);
+        let mut nested_copy = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_array_get(context, &outer, &zero, &mut nested_copy), HL_RUNTIME_OK);
+        let ninety_nine = HlCraneliftValue::number(99.0);
+        assert_eq!(hl_cranelift_array_set(context, &nested_copy, &zero, &ninety_nine), HL_RUNTIME_OK);
+
+        let mut original_inner = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_array_get(context, &inner, &zero, &mut original_inner), HL_RUNTIME_OK);
+        assert_eq!(original_inner.as_number(), Some(1.0));
+        assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
+    }
+
+    #[test]
+    fn array_heap_budget_failure_preserves_output() {
+        let budget = size_of::<Vec<HlCraneliftValue>>() as u64 + size_of::<HlCraneliftValue>() as u64;
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(10, budget, &mut context), HL_RUNTIME_OK);
+        let items = [HlCraneliftValue::number(1.0), HlCraneliftValue::number(2.0)];
+        let mut output = HlCraneliftValue::boolean(true);
+        let before = output;
+        assert_eq!(hl_cranelift_array_new(context, items.as_ptr(), items.len(), &mut output), HL_RUNTIME_RESOURCE_LIMIT);
+        assert_eq!(output, before);
+        assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
+    }
+
+    #[test]
+    fn maps_preserve_order_copy_values_and_update_first_matching_key() {
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(100, 8192, &mut context), HL_RUNTIME_OK);
+        let key_bytes = b"port";
+        let mut string_key = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_string_new(context, key_bytes.as_ptr(), key_bytes.len(), &mut string_key), HL_RUNTIME_OK);
+        let entries = [
+            HlCraneliftMapEntry { key: string_key, value: HlCraneliftValue::number(8080.0) },
+            HlCraneliftMapEntry { key: string_key, value: HlCraneliftValue::number(8081.0) },
+        ];
+        let mut map = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_map_new(context, entries.as_ptr(), entries.len(), &mut map), HL_RUNTIME_OK);
+        let mut length = 0usize;
+        assert_eq!(hl_cranelift_map_len(context, &map, &mut length), HL_RUNTIME_OK);
+        assert_eq!(length, 2);
+
+        let mut result = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_map_get(context, &map, &string_key, &mut result), HL_RUNTIME_OK);
+        assert_eq!(result.as_number(), Some(8080.0));
+
+        let mut clone = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_map_clone(context, &map, &mut clone), HL_RUNTIME_OK);
+        let mut equal_before_update = 0u8;
+        assert_eq!(hl_cranelift_value_equal_context(context, &map, &clone, &mut equal_before_update), HL_RUNTIME_OK);
+        assert_eq!(equal_before_update, 1);
+        let updated = HlCraneliftValue::number(9090.0);
+        assert_eq!(hl_cranelift_map_set(context, &map, &string_key, &updated), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_map_get(context, &clone, &string_key, &mut result), HL_RUNTIME_OK);
+        assert_eq!(result.as_number(), Some(8080.0));
+
+        let mut equal = 1u8;
+        assert_eq!(hl_cranelift_value_equal_context(context, &map, &clone, &mut equal), HL_RUNTIME_OK);
+        assert_eq!(equal, 0);
+
+        let missing = HlCraneliftValue::boolean(true);
+        let before = result;
+        assert_eq!(hl_cranelift_map_get(context, &map, &missing, &mut result), HL_RUNTIME_KEY_NOT_FOUND);
+        assert_eq!(result, before);
+        assert_eq!(hl_cranelift_map_set(context, &map, &missing, &string_key), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_map_len(context, &map, &mut length), HL_RUNTIME_OK);
+        assert_eq!(length, 3);
+        assert_eq!(hl_cranelift_map_get(context, &map, &missing, &mut result), HL_RUNTIME_OK);
+        assert_eq!(result, string_key);
+        assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
+    }
+
+    #[test]
+    fn map_values_deep_clone_nested_arrays() {
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(100, 8192, &mut context), HL_RUNTIME_OK);
+        let one = HlCraneliftValue::number(1.0);
+        let mut array = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_array_new(context, &one, 1, &mut array), HL_RUNTIME_OK);
+        let entry = HlCraneliftMapEntry {
+            key: HlCraneliftValue::boolean(true),
+            value: array,
+        };
+        let mut map = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_map_new(context, &entry, 1, &mut map), HL_RUNTIME_OK);
+        let mut extracted = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_map_get(context, &map, &entry.key, &mut extracted), HL_RUNTIME_OK);
+        let zero = HlCraneliftValue::number(0.0);
+        let ninety_nine = HlCraneliftValue::number(99.0);
+        assert_eq!(hl_cranelift_array_set(context, &extracted, &zero, &ninety_nine), HL_RUNTIME_OK);
+        let mut original = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_map_get(context, &map, &entry.key, &mut original), HL_RUNTIME_OK);
+        let mut original_first = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_array_get(context, &original, &zero, &mut original_first), HL_RUNTIME_OK);
+        assert_eq!(original_first.as_number(), Some(1.0));
+        assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
+    }
+
+    #[test]
+    fn map_insert_respects_heap_budget_without_partial_mutation() {
+        let budget = size_of::<Vec<(HlCraneliftValue, HlCraneliftValue)>>() as u64;
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(10, budget, &mut context), HL_RUNTIME_OK);
+        let mut map = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_map_new(context, core::ptr::null(), 0, &mut map), HL_RUNTIME_OK);
+        let key = HlCraneliftValue::number(1.0);
+        let value = HlCraneliftValue::number(2.0);
+        assert_eq!(hl_cranelift_map_set(context, &map, &key, &value), HL_RUNTIME_RESOURCE_LIMIT);
+        let context_ref = unsafe { &*context };
+        assert_eq!(context_ref.maps[0].len(), 0);
+        assert_eq!(context_ref.heap_bytes, budget);
+        assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
+    }
+
+    #[test]
+    fn null_pointers_are_reported_without_mutation() {
+        let mut output = 55;
+        assert_eq!(hl_cranelift_value_truthy(core::ptr::null(), &mut output), HL_RUNTIME_NULL_POINTER);
+        assert_eq!(output, 55);
+    }
+}

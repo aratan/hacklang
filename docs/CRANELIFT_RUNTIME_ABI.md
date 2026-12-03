@@ -1,0 +1,98 @@
+# Cranelift runtime ABI
+
+Status: **The standalone Rust runtime and C ABI cover scalar values, UTF-8 strings, value-copy arrays/maps and execution-context budgets. Cranelift function lowering supports homogeneous Number/Bool arrays, immutable UTF-8 strings and homogeneous maps with Number/Bool/String values in local function bindings. Arrays support creation, value-copy assignment, length and numeric indexing; strings support creation, immutable handle copies, Unicode-scalar length and character indexing; maps support literal creation, value-copy assignment, length, lookup by Number/Bool/String keys and indexed mutation through the existing `map_set` helper. Arrays now also lower indexed mutation through `array_set`. All use `FunctionActivationPlan` frame slots and sticky runtime-error recording through the hidden context pointer. Array-function integration passed push CI #1938 and pull_request CI #1939 at HEAD `acb363e7bc382d0092d39c29a52d34f941e948de`. The string-function integration test passed both push CI #1955 and pull_request CI #1956 at HEAD `b7d0ddbdef4d01ed3689905a1b77aace2037bbe7`. Map read integration passed pull_request CI #1983 at HEAD `beaafb72d658786f11ffbb3515a47297e05ffecd`. Indexed mutation and interpreter differential assertions passed the runtime integration step; full push CI #2008 and pull_request CI #2009 both completed successfully at HEAD `6ecada0b932bf5cc07c8eed42110390e45f2b77c`. Aggregate returns now use a hidden caller-owned `HlCraneliftValue*` out-slot after the runtime context; arrays/maps are returned by value-copy and strings by immutable handle copy. Aggregate parameters and aggregate closure captures remain unsupported; the return-path integration test passed in the runtime integration step of push CI #2042 (full workflow still running).**
+
+The C backend remains the product backend. The Cranelift object emitters remain isolated from `hl run` and `hl build`.
+
+## Verified semantic facts
+
+### Rust interpreter
+
+- Values are Number, Bool, String, Array, Map and Function.
+- Truth conversion: Bool uses its value; Number is false only at zero; String is false only when empty; Array, Map and Function are true.
+- Function values retain an environment identity. Calls evaluate the callee first, root it during argument evaluation, evaluate arguments in source order, root each temporary, validate callability and arity, then enter an environment parented by the captured environment.
+- Evaluation limits default to depth 256, 1,000,000 evaluation steps and 30,000 ms.
+- The mark-and-sweep collector reclaims environment frames. Rust owns the Value allocations; tracing follows captured environments and nested arrays/maps, plus current and temporary roots.
+
+### Existing C native runtime
+
+- Its internal tagged value distinguishes Number, Bool, String, Array, Map and Closure. Strings carry a byte length and may contain embedded NUL bytes.
+- Activation frames have slots with explicit initialized flags. Active frames and protected temporary values are registered as roots.
+- Closures reference shared cells; cells and closures are traced through the root registry. The collector sweeps unmarked cells and closures.
+- Arrays/maps and their backing storage are allocated in arena lanes. Aggregate clone recursively copies strings, arrays and maps; closure values preserve closure identity.
+- Arena allocation checks size overflow and a configurable memory budget.
+- C runtime structs and static helpers are implementation details, not a Cranelift ABI. Do not copy their layout into Rust.
+
+## Implemented value and runtime ABI
+
+Implementation:
+- Rust implementation: `src/cranelift_runtime_value.rs`
+- Public C declarations: `include/hacklang_cranelift_runtime.h`
+- Standalone shared runtime crate: `runtime/cranelift/`
+- C ABI smoke test: `tests/cranelift_runtime_abi_layout.c`
+
+Contract:
+- `#[repr(C)] HlCraneliftValue`: 16 bytes, 8-byte alignment; tag offset 0, reserved flags offset 4, payload offset 8.
+- Tags: Number = 1 (IEEE-754 f64 bits), Bool = 2 (payload exactly 0 or 1), String = 3, Array = 4 and Map = 5 (one-based context-local handles). Reserved flags must be zero.
+- Status codes distinguish success, null pointers, unsupported tags, malformed values, division by zero, allocation failure, invalid limits, exhausted step/heap budgets, invalid UTF-8/indices, out-of-bounds access, missing map keys and undersized diagnostic buffers.
+- Division by zero returns an explicit error and leaves the output unchanged, matching the interpreter and native C backend.
+- An opaque context can be created/destroyed, consumes a configured evaluation-step budget and owns strings, arrays and maps through stable context-local handles. Payload bytes and per-handle descriptors/slots are charged against the configured byte budget (allocator capacity/fragmentation overhead is not charged); diagnostic retrieval is caller-buffer based and failure-atomic.
+- Strings preserve embedded NUL bytes, reject invalid UTF-8, compare by byte content, expose Unicode-scalar length/indexing (matching Rust chars().count()/nth()) and can be copied into caller-owned buffers.
+- Arrays are heterogeneous over Number/Bool/String/Array/Map, support creation, deep clone, length, truthiness, get, set and recursive equality. Construction, retrieval and assignment deep-clone nested aggregates to preserve the interpreter's Vec<Value> copy semantics.
+- Maps preserve ordered key/value entries and duplicate keys, support creation, deep clone, length, truthiness, get, set/update and recursive equality. Lookup returns the first matching key; assignment updates the first match or appends a new pair, matching the interpreter's ordered Vec semantics.
+- Exported helpers cover context creation/destruction, step-budget accounting, sticky generated-function error recording, diagnostic retrieval, string creation/truthiness/equality/copy/length/indexing, array creation/deep clone/length/truthiness/get/set/recursive equality, map creation/deep clone/length/truthiness/get/set/recursive equality, scalar truthiness/equality and Number add/subtract/multiply/divide.
+- Context, string, array and map construction/copy/index operations may allocate host memory but never trigger collection. No helper retains borrowed input pointers or requires GC roots. Output slots are written only after validation/allocation succeeds.
+- Rust compile-time assertions and tests pin value/map-entry layout, scalar semantics, nested aggregate copy behavior, malformed values and failure atomicity.
+- C static assertions independently pin the value and map-entry layouts. CI builds the cdylib, links a C caller against it and executes the smoke test.
+
+This ABI covers Number/Bool, context lifecycle/diagnostics, immutable UTF-8 strings, value-copy arrays and ordered maps. Escaping closures, function values in the standalone runtime ABI, GC roots and full language-level aggregate integration remain undefined. The separate `src/cranelift_functions.rs` lowering supports the implemented non-escaping closure/function subset; this runtime ABI work does not replace or reimplement it. Function symbols `hl_fn_N` use an experimental internal ABI: a hidden `HlCraneliftContext*` is the first argument, followed by shared capture-cell pointers and then user parameters. Direct calls forward the same context pointer before captures and arguments, preserving independent activation frames and the existing shared capture-cell model. Scalar-only function objects do not import the aggregate runtime helpers and retain the null-context test path. Functions using local arrays, strings or maps import the existing standalone helpers and pass the same hidden context through direct and recursive calls. Local aggregate bindings store the 16-byte `HlCraneliftValue` in frame slots selected by `FunctionActivationPlan`. Functions returning an aggregate receive a hidden out-slot immediately after `HlCraneliftContext*`; direct calls allocate that slot, forward it, and treat it as the returned typed value. Reading an array/map into another binding calls its runtime clone helper; strings are immutable, so copying a binding reuses its context-owned handle. `len(array/map)` and indexed access call the corresponding existing helpers; string indexing is defined over Unicode scalar values. Map literals initially require literal Number/Bool/String keys and homogeneous literal Number/Bool/String values. Ordered maps preserve duplicate entries and lookup/update target the first matching key. `IndexAssign` now calls `array_set` or `map_set` for supported local aggregates; strings remain immutable. Every helper status is recorded through `hl_cranelift_context_record_error`; the caller retrieves the first failure with `hl_cranelift_context_last_error`. Arrays, strings and maps can now be passed as direct function parameters: the parameter type is inferred from statically resolved call sites, aggregate arguments cross the internal ABI as pointers to the 16-byte `HlCraneliftValue`, and the callee materializes them in `FunctionActivationPlan` frame slots. Arrays/maps are cloned into the callee activation to preserve value-copy semantics; immutable strings reuse their context-owned handle. Bool parameters use an `i8` ABI value. Aggregate parameters captured by closures remain unsupported. Aggregate returns use the hidden caller-owned out-slot described above. Arrays/maps support indexed assignment; strings remain immutable. The generated standalone HIR objects call the Number add helper, context step-budget helper and aggregate helpers. The HIR integration test executes objects emitted by `emit_array_length_object`, `emit_string_length_object` and `emit_array_index_object` themselves (not forwarding stubs), linked against the standalone runtime. Array-index integration covers both a literal index and a computed arithmetic index (`2 - 1`) against the same `hl_cranelift_array_get` helper. It checks: a two-item Number/Bool array returns length 2; an empty array returns 0; the string `aé🙂` returns Unicode-scalar length 3 (not UTF-8 byte length 7); a null runtime context returns `HL_RUNTIME_NULL_POINTER` unchanged and leaves the caller's output slot untouched. The C client exercises context diagnostics. CI push #1895 and pull_request #1896 passed for HEAD `1a9251d813bb051b167090b8a56c291b269f02e5`.
+
+## Helper manifest and remaining proposals
+
+`src/cranelift_runtime.rs` is the central helper manifest. It records exact scalar, string, array, map and context signatures and marks them implemented in the standalone runtime. Map and array helpers allocate within the context byte budget but do not collect; their handles remain valid until context destruction.
+
+The manifest deliberately leaves undecided:
+- representations and handles for managed values;
+- managed heap lifetime and collection;
+- target-specific ABI support beyond the currently asserted 64-bit layout;
+- calling conventions for generated helper calls;
+- diagnostic storage and propagation for allocating helpers.
+
+## Rooting and failure rules
+
+1. Any helper that may allocate or collect must declare its root effects.
+2. Generated code must keep inputs live across calls according to the helper's root contract; output storage must be registered before a potentially collecting call.
+3. Helpers must leave output parameters unchanged on failure unless their contract explicitly states otherwise.
+4. Unsupported values and operations must return an error status; never synthesize zero or silently discard an error.
+5. No closure may escape an activation until heap-backed cells, closure lifetime, root registration and collection interactions have been implemented and tested.
+
+## Gates
+
+- [x] Define scalar Number/Bool C-compatible layout and Rust layout assertions.
+- [x] Add public C declarations and independent C layout/signature assertions.
+- [x] Implement scalar truthiness, equality and arithmetic helpers with status codes.
+- [x] Package helpers as a standalone Rust shared library.
+- [x] Link and execute a C ABI smoke test against the shared library in CI.
+- [x] Link and execute a generated Cranelift object against the runtime in Linux x86_64 CI (run #1696, HEAD `df92c82033ae47783fcedd2eccdc96db6d35aeec`).
+- [x] Validate the generated-object call to the context step helper in Linux x86_64 CI (run #1724, HEAD `e47343885e93d4054837ee388b3c683d2cec114c`).
+- [x] Add an opaque context, evaluation-step budget and bounded diagnostic transport.
+- [x] Add a context byte budget for string payloads and per-handle descriptors.
+- [ ] Validate execution of actual HIR-generated array/string length and literal-array indexing objects against the standalone runtime in Linux x86_64 CI (including out-of-bounds error propagation and output preservation; current HEAD CI pending).
+- [x] Thread a hidden runtime-context pointer through generated function signatures and forward it across direct calls.
+- [x] Add a sticky context-error recorder so generated functions can report helper failures without changing the current scalar return ABI.
+- [x] Execute generated functions using local Number/Bool arrays against the standalone runtime: creation, copy assignment, length, computed indexing, Bool conditions, direct-call context forwarding, independent repeated activations and sticky out-of-bounds diagnostics (push #1938 and pull_request #1939 passed at HEAD `acb363e`).
+- [x] Execute generated functions using local UTF-8 strings against the standalone runtime: creation, immutable binding copies, Unicode-scalar length/indexing and context forwarding (push #1955 and pull_request #1956 passed at HEAD `b7d0ddb`).
+- [x] Execute generated functions using local maps against the standalone runtime: Number/Bool/String values, string keys, value-copy assignment, duplicate-key first-match lookup, length, direct-call context forwarding and sticky missing-key diagnostics (pull_request #1983 passed; push #1982 final checks pending).
+- [x] Differentially compare the currently supported function-local array, UTF-8 string and map operations against `evaluador::Evaluator`, including array/map copy mutation and duplicate-key first-match behavior (runtime integration step passed in push #2008 and pull_request #2009).
+- [x] Execute functions returning arrays, maps and strings through the hidden caller-owned out-slot and consume their returned handles in the caller (runtime integration step passed in push CI #2042; full workflow still running).
+- [ ] Execute direct function calls with array, map and string parameters, verifying call-site type inference, 16-byte value transport, activation-slot materialization and value-copy behavior (integration tests added; CI pending).
+- [x] Execute generated array/map `IndexAssign` against the standalone runtime, proving value-copy isolation and first-match map updates, with interpreter differential results (runtime integration step passed in push #2008 and pull_request #2009).
+- [x] Keep explicit runtime export checks for `string_new`, `string_len` and `string_index` in CI (`.github/workflows/rust.yml`; verified on push CI #2046 and pull_request CI #2047 at HEAD `56cc80b8a4366d8d071dc15b8973c3f3dd83295a`).
+- [x] Add context-owned UTF-8 strings with byte-budget enforcement and C ABI tests.
+- [x] Add heterogeneous value-copy arrays with nested deep clone, indexed get/set, recursive equality and byte-budget enforcement.
+- [x] Add ordered maps with deep-copy semantics, recursive key equality, first-match lookup/update, insertion and byte-budget enforcement.
+- [ ] Add differential tests against interpreter map behavior, including duplicate keys and nested aggregates.
+- [ ] Add allocation/root stress tests before implementing escaping closures.
+- [ ] Define the standalone runtime ABI for escaping closures and managed function values; retain the existing non-escaping closure lowering in `src/cranelift_functions.rs`.
+
+Do not change memory planning, ownership or escape analysis as part of this phase. Do not connect this runtime to CLI execution until generated code, linking, error paths and semantic parity are validated.

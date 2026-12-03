@@ -924,20 +924,17 @@ fn record_call_parameter_constraints(
     match &expression.kind {
         ExprKind::Call { callee, args } => {
             let target = resolve_direct_callee(callee, bindings)?;
-            {
-                let slots = constraints.entry(target).or_insert_with(|| vec![None; args.len()]);
-                if slots.len() != args.len() {
-                    return Err(format!("Aridad incoherente al inferir parámetros de FunctionId {}", target.0));
-                }
-            }
+            let arity_matches = constraints.get(&target).is_some_and(|slots| slots.len() == args.len());
             for (index, argument) in args.iter().enumerate() {
-                if let Some(found) = infer_expression_type(argument, values, bindings, returns)? {
-                    let slots = constraints.get_mut(&target)
-                        .expect("parameter constraints were initialized above");
-                    if slots[index].is_some_and(|previous| previous != found) {
-                        return Err(format!("El parámetro {} de FunctionId {} recibe tipos incompatibles", index, target.0));
+                if arity_matches {
+                    if let Some(found) = infer_expression_type(argument, values, bindings, returns)? {
+                        let slots = constraints.get_mut(&target)
+                            .expect("parameter constraints were initialized for every function");
+                        if slots[index].is_some_and(|previous| previous != found) {
+                            return Err(format!("El parámetro {} de FunctionId {} recibe tipos incompatibles", index, target.0));
+                        }
+                        slots[index] = Some(found);
                     }
-                    slots[index] = Some(found);
                 }
                 record_call_parameter_constraints(argument, values, bindings, returns, constraints)?;
             }
@@ -1029,7 +1026,9 @@ fn infer_function_parameter_types(
         .map(|function| (function.id, vec![None; function.params.len()]))
         .collect();
     for _ in 0..=program.functions.len() {
-        let mut constraints = HashMap::new();
+        let mut constraints: HashMap<_, _> = program.functions.iter()
+            .map(|function| (function.id, vec![None; function.params.len()]))
+            .collect();
         for function in &program.functions {
             let mut values = HashMap::new();
             for (index, parameter) in function.params.iter().enumerate() {

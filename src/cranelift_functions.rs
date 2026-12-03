@@ -502,7 +502,6 @@ fn lower_index_assignment(
     arities: &HashMap<FunctionId, usize>,
     cell_ptrs: &HashMap<BindingId, cranelift_codegen::ir::Value>,
     function_captures: &HashMap<FunctionId, Vec<BindingId>>,
-    parameter_types: &HashMap<FunctionId, Vec<ValueType>>,
     helpers: &RuntimeFunctionRefs,
     pointer_type: cranelift_codegen::ir::Type,
 ) -> Result<(), String> {
@@ -512,11 +511,11 @@ fn lower_index_assignment(
     let aggregate = values.get(&binding).copied()
         .ok_or_else(|| format!("Binding agregado no inicializado: {}", binding.0))?;
     let index = lower_expression_with_calls(
-        builder, runtime_context, &indices[0], values, bindings, returns, function_refs,
+        builder, runtime_context, &indices[0], values, bindings, returns, parameter_types, function_refs,
         arities, cell_ptrs, function_captures, parameter_types, Some(helpers), pointer_type
     )?;
     let value = lower_expression_with_calls(
-        builder, runtime_context, value_expression, values, bindings, returns, function_refs,
+        builder, runtime_context, value_expression, values, bindings, returns, parameter_types, function_refs,
         arities, cell_ptrs, function_captures, parameter_types, Some(helpers), pointer_type
     )?;
 

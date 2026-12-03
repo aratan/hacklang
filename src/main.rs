@@ -16,6 +16,7 @@ mod region;
 mod hir_native;
 mod parser;
 mod evaluador;
+mod stdlib_io;
 mod type_checker;
 mod formatter;
 mod native;

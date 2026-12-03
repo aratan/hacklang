@@ -38,6 +38,8 @@ struct RuntimeFunctionRefs {
     record_error: cranelift_codegen::ir::FuncRef,
     print: cranelift_codegen::ir::FuncRef,
     io_read_line: cranelift_codegen::ir::FuncRef,
+    fs_read: cranelift_codegen::ir::FuncRef,
+    fs_write: cranelift_codegen::ir::FuncRef,
 }
 
 fn record_runtime_status(
@@ -650,9 +652,8 @@ fn expression_uses_array_runtime(expression: &Expression) -> bool {
         ExprKind::Ternary { condition, when_true, when_false } =>
             expression_uses_array_runtime(condition) || expression_uses_array_runtime(when_true) || expression_uses_array_runtime(when_false),
         ExprKind::Map(_) => true,
-        ExprKind::Builtin(Builtin::IoReadLine) | ExprKind::BuiltinCall { builtin: Builtin::IoReadLine, .. } => true,
-        ExprKind::BuiltinCall { args, .. } | ExprKind::Call { args, .. } =>
-            args.iter().any(expression_uses_array_runtime),
+        ExprKind::Builtin(Builtin::IoReadLine) | ExprKind::BuiltinCall { .. } => true,
+        ExprKind::Call { args, .. } => args.iter().any(expression_uses_array_runtime),
         _ => false,
     }
 }
@@ -777,6 +778,22 @@ fn infer_expression_type(
         ExprKind::BuiltinCall { builtin: Builtin::IoReadLine, args } => {
             if !args.is_empty() { return Err(format!("io_read_line() esperaba 0 argumentos y recibió {}", args.len())); }
             Some(ValueType::String)
+        }
+        ExprKind::BuiltinCall { builtin: Builtin::FsRead, args } => {
+            if args.len() != 1 { return Err(format!("fs_read() esperaba 1 argumento y recibió {}", args.len())); }
+            if infer_expression_type(&args[0], values, bindings, returns)? != Some(ValueType::String) {
+                return Err("fs_read() requiere una ruta string".into());
+            }
+            Some(ValueType::String)
+        }
+        ExprKind::BuiltinCall { builtin: Builtin::FsWrite, args } => {
+            if args.len() != 2 { return Err(format!("fs_write() esperaba 2 argumentos y recibió {}", args.len())); }
+            for arg in args {
+                if infer_expression_type(arg, values, bindings, returns)? != Some(ValueType::String) {
+                    return Err("fs_write() requiere ruta y contenido string".into());
+                }
+            }
+            Some(ValueType::Bool)
         }
         ExprKind::BuiltinCall { builtin, .. } => return Err(format!("Builtin {:?} todavía no está soportado por Cranelift", builtin)),
         ExprKind::Builtin(builtin) => return Err(format!("Builtin {:?} requiere llamada explícita", builtin)),
@@ -1424,6 +1441,56 @@ fn lower_expression_with_calls(
             Ok(TypedValue { value: output, ty: ValueType::String })
         }
         ExprKind::Builtin(builtin) => Err(format!("Builtin {:?} no soportado por Cranelift", builtin)),
+        ExprKind::BuiltinCall { builtin: Builtin::FsRead, args } => {
+            if args.len() != 1 { return Err(format!("fs_read() esperaba 1 argumento y recibió {}", args.len())); }
+            let helpers = runtime_helpers.ok_or_else(|| "Runtime Cranelift de filesystem no declarado".to_string())?;
+            let path = lower_expression_with_calls(builder, runtime_context, &args[0], values, bindings, returns, parameter_types, function_refs, arities, cell_ptrs, function_captures, Some(helpers), pointer_type)?;
+            if path.ty != ValueType::String { return Err("fs_read() requiere una ruta string".into()); }
+            let path_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+            let path_pointer = builder.ins().stack_addr(pointer_type, path_slot, 0);
+            write_typed_value(builder, path_pointer, path, pointer_type)?;
+            let output_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+            let output = builder.ins().stack_addr(pointer_type, output_slot, 0);
+            let tag = builder.ins().iconst(types::I32, 3);
+            let flags = builder.ins().iconst(types::I32, 0);
+            let payload = builder.ins().iconst(types::I64, 0);
+            builder.ins().store(MemFlagsData::new(), tag, output, 0);
+            builder.ins().store(MemFlagsData::new(), flags, output, 4);
+            builder.ins().store(MemFlagsData::new(), payload, output, 8);
+            let call = builder.ins().call(helpers.fs_read, &[runtime_context, path_pointer, output]);
+            let status = builder.inst_results(call)[0];
+            record_runtime_status(builder, runtime_context, status, helpers);
+            Ok(TypedValue { value: output, ty: ValueType::String })
+        }
+        ExprKind::BuiltinCall { builtin: Builtin::FsWrite, args } => {
+            if args.len() != 2 { return Err(format!("fs_write() esperaba 2 argumentos y recibió {}", args.len())); }
+            let helpers = runtime_helpers.ok_or_else(|| "Runtime Cranelift de filesystem no declarado".to_string())?;
+            let path = lower_expression_with_calls(builder, runtime_context, &args[0], values, bindings, returns, parameter_types, function_refs, arities, cell_ptrs, function_captures, Some(helpers), pointer_type)?;
+            let content = lower_expression_with_calls(builder, runtime_context, &args[1], values, bindings, returns, parameter_types, function_refs, arities, cell_ptrs, function_captures, Some(helpers), pointer_type)?;
+            if path.ty != ValueType::String || content.ty != ValueType::String {
+                return Err("fs_write() requiere ruta y contenido string".into());
+            }
+            let path_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+            let path_pointer = builder.ins().stack_addr(pointer_type, path_slot, 0);
+            write_typed_value(builder, path_pointer, path, pointer_type)?;
+            let content_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+            let content_pointer = builder.ins().stack_addr(pointer_type, content_slot, 0);
+            write_typed_value(builder, content_pointer, content, pointer_type)?;
+            let output_slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+            let output = builder.ins().stack_addr(pointer_type, output_slot, 0);
+            let tag = builder.ins().iconst(types::I32, 2);
+            let flags = builder.ins().iconst(types::I32, 0);
+            let payload = builder.ins().iconst(types::I64, 0);
+            builder.ins().store(MemFlagsData::new(), tag, output, 0);
+            builder.ins().store(MemFlagsData::new(), flags, output, 4);
+            builder.ins().store(MemFlagsData::new(), payload, output, 8);
+            let call = builder.ins().call(helpers.fs_write, &[runtime_context, path_pointer, content_pointer, output]);
+            let status = builder.inst_results(call)[0];
+            record_runtime_status(builder, runtime_context, status, helpers);
+            let payload = builder.ins().load(types::I64, MemFlagsData::new(), output, 8);
+            let value = builder.ins().ireduce(types::I8, payload);
+            Ok(TypedValue { value, ty: ValueType::Bool })
+        }
         ExprKind::BuiltinCall { builtin, .. } => Err(format!(
             "Builtin {:?} todavía no está soportado por Cranelift",
             builtin
@@ -1599,8 +1666,18 @@ pub fn emit_function_object(
         io_read_line_signature.returns.push(AbiParam::new(types::I32));
         let io_read_line_id = module.declare_function("hl_cranelift_io_read_line", Linkage::Import, &io_read_line_signature)
             .map_err(|error| error.to_string())?;
+        let mut fs_read_signature = module.make_signature();
+        fs_read_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type)]);
+        fs_read_signature.returns.push(AbiParam::new(types::I32));
+        let fs_read_id = module.declare_function("hl_cranelift_fs_read", Linkage::Import, &fs_read_signature)
+            .map_err(|error| error.to_string())?;
+        let mut fs_write_signature = module.make_signature();
+        fs_write_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type), AbiParam::new(pointer_type)]);
+        fs_write_signature.returns.push(AbiParam::new(types::I32));
+        let fs_write_id = module.declare_function("hl_cranelift_fs_write", Linkage::Import, &fs_write_signature)
+            .map_err(|error| error.to_string())?;
 
-        Some((array_new_id, array_clone_id, array_len_id, array_get_id, array_set_id, string_new_id, string_len_id, string_index_id, map_new_id, map_clone_id, map_len_id, map_get_id, map_set_id, record_error_id, print_id, io_read_line_id))
+        Some((array_new_id, array_clone_id, array_len_id, array_get_id, array_set_id, string_new_id, string_len_id, string_index_id, map_new_id, map_clone_id, map_len_id, map_get_id, map_set_id, record_error_id, print_id, io_read_line_id, fs_read_id, fs_write_id))
     } else {
         None
     };
@@ -1648,7 +1725,7 @@ pub fn emit_function_object(
             let local_function_refs: HashMap<_, _> = function_refs.iter()
                 .map(|(id, function_ref)| (*id, module.declare_func_in_func(*function_ref, builder.func)))
                 .collect();
-            let runtime_helpers = runtime_helper_ids.map(|(array_new_id, array_clone_id, array_len_id, array_get_id, array_set_id, string_new_id, string_len_id, string_index_id, map_new_id, map_clone_id, map_len_id, map_get_id, map_set_id, record_error_id, print_id, io_read_line_id)| RuntimeFunctionRefs {
+            let runtime_helpers = runtime_helper_ids.map(|(array_new_id, array_clone_id, array_len_id, array_get_id, array_set_id, string_new_id, string_len_id, string_index_id, map_new_id, map_clone_id, map_len_id, map_get_id, map_set_id, record_error_id, print_id, io_read_line_id, fs_read_id, fs_write_id)| RuntimeFunctionRefs {
                 array_new: module.declare_func_in_func(array_new_id, builder.func),
                 array_clone: module.declare_func_in_func(array_clone_id, builder.func),
                 array_len: module.declare_func_in_func(array_len_id, builder.func),
@@ -1665,6 +1742,8 @@ pub fn emit_function_object(
                 record_error: module.declare_func_in_func(record_error_id, builder.func),
                 print: module.declare_func_in_func(print_id, builder.func),
                 io_read_line: module.declare_func_in_func(io_read_line_id, builder.func),
+                fs_read: module.declare_func_in_func(fs_read_id, builder.func),
+                fs_write: module.declare_func_in_func(fs_write_id, builder.func),
             });
             let activation = &memory.function_activations[&function.id];
             let parameters = builder.block_params(entry).to_vec();
@@ -1850,7 +1929,7 @@ pub fn emit_function_object(
         let local_function_refs: HashMap<_, _> = function_refs.iter()
             .map(|(id, function_ref)| (*id, module.declare_func_in_func(*function_ref, builder.func)))
             .collect();
-        let runtime_helpers = runtime_helper_ids.map(|(array_new_id, array_clone_id, array_len_id, array_get_id, array_set_id, string_new_id, string_len_id, string_index_id, map_new_id, map_clone_id, map_len_id, map_get_id, map_set_id, record_error_id, print_id, io_read_line_id)| RuntimeFunctionRefs {
+        let runtime_helpers = runtime_helper_ids.map(|(array_new_id, array_clone_id, array_len_id, array_get_id, array_set_id, string_new_id, string_len_id, string_index_id, map_new_id, map_clone_id, map_len_id, map_get_id, map_set_id, record_error_id, print_id, io_read_line_id, fs_read_id, fs_write_id)| RuntimeFunctionRefs {
             array_new: module.declare_func_in_func(array_new_id, builder.func),
             array_clone: module.declare_func_in_func(array_clone_id, builder.func),
             array_len: module.declare_func_in_func(array_len_id, builder.func),
@@ -1867,6 +1946,8 @@ pub fn emit_function_object(
             record_error: module.declare_func_in_func(record_error_id, builder.func),
                 print: module.declare_func_in_func(print_id, builder.func),
                 io_read_line: module.declare_func_in_func(io_read_line_id, builder.func),
+                fs_read: module.declare_func_in_func(fs_read_id, builder.func),
+                fs_write: module.declare_func_in_func(fs_write_id, builder.func),
         });
         let mut values = Values::new();
         let mut cell_ptrs = HashMap::new();

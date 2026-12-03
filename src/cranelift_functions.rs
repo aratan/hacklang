@@ -1,5 +1,7 @@
 //! Isolated Cranelift lowering for numeric/boolean functions and non-escaping
-//! lexical closures. Captured bindings use shared activation-local stack cells;
+//! lexical closures. Every generated function receives a hidden runtime-context
+//! pointer before capture cells and user parameters. Captured bindings use shared
+//! activation-local stack cells;
 //! closures cannot escape their creating activation in this first increment.
 //! This remains isolated from `hl build` and the product C backend.
 
@@ -510,7 +512,7 @@ pub fn emit_function_object(
 
             let result = match &function.body.expression {
                 Some(expression) => Some(lower_expression_with_calls(
-                    &mut builder, expression, &values, &bindings, &returns, &local_function_refs,
+                    &mut builder, runtime_context, expression, &values, &bindings, &returns, &local_function_refs,
                     &arities, &cell_ptrs, &function_captures
                 )?),
                 None => {

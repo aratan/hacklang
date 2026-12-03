@@ -1881,13 +1881,13 @@ mod tests {
 
 
     #[test]
-    fn module_entrypoint_calls_a_declared_numeric_function() {
+    fn module_entrypoint_calls_numeric_and_boolean_functions() {
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         {
             use crate::hir::{ExprId, ExprKind, Expression, StmtId, StmtKind, Statement};
             use std::{ffi::{c_void, CString}, os::unix::ffi::OsStrExt, process::Command};
 
-            let source = "let inc = |x| x + 1; let result = inc(41);";
+            let source = "let positive = |x| x > 0; let result = positive(41) ? 42 : 0;";
             let mut lexer = Lexer::new(source.to_string());
             let tokens = lexer.tokenize().unwrap();
             let mut parser = Parser::new(tokens);

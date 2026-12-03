@@ -137,70 +137,29 @@ impl Value {
     }
 }
 
-const MAX_FS_FILE_BYTES: usize = 1024 * 1024;
-
-fn fs_permission(operation: &str) -> Result<(), String> {
-    if std::env::var("HACKLANG_ALLOW_FS").ok().as_deref() == Some("1") {
-        Ok(())
-    } else {
-        Err(format!("{operation}: filesystem deshabilitado; concede permiso con HACKLANG_ALLOW_FS=1"))
-    }
-}
-
-fn fs_path(value: Value, operation: &str) -> Result<String, String> {
-    let path = match value {
-        Value::String(path) => path,
-        other => return Err(format!("{operation}: la ruta debe ser string, se recibió {:?}", other)),
-    };
-    if path.is_empty() || path.len() > 4096 || path.as_bytes().contains(&0) {
-        return Err(format!("{operation}: ruta vacía, demasiado larga o con NUL"));
-    }
-    Ok(path)
-}
-
 fn fs_read_value(path_value: Value) -> Result<Value, String> {
-    fs_permission("fs_read()")?;
-    let path = fs_path(path_value, "fs_read()")?;
-    use std::io::Read;
-    let file = std::fs::File::open(&path)
-        .map_err(|error| format!("fs_read(): no se pudo abrir '{}': {error}", path))?;
-    let mut bytes = Vec::new();
-    file.take((MAX_FS_FILE_BYTES + 1) as u64).read_to_end(&mut bytes)
-        .map_err(|error| format!("fs_read(): error leyendo '{}': {error}", path))?;
-    if bytes.len() > MAX_FS_FILE_BYTES {
-        return Err(format!("fs_read(): el fichero supera el límite de {MAX_FS_FILE_BYTES} bytes"));
-    }
-    let content = String::from_utf8(bytes)
-        .map_err(|_| format!("fs_read(): '{}' no contiene UTF-8 válido", path))?;
-    Ok(Value::String(content))
+    let path = match path_value {
+        Value::String(path) => path,
+        other => return Err(format!("fs_read(): la ruta debe ser string, se recibió {:?}", other)),
+    };
+    crate::stdlib_fs::read_file(&path)
+        .map(Value::String)
+        .map_err(|error| error.to_string())
 }
 
 fn fs_write_values(path_value: Value, content_value: Value) -> Result<Value, String> {
-    fs_permission("fs_write()")?;
-    let path = fs_path(path_value, "fs_write()")?;
+    let path = match path_value {
+        Value::String(path) => path,
+        other => return Err(format!("fs_write(): la ruta debe ser string, se recibió {:?}", other)),
+    };
     let content = match content_value {
         Value::String(content) => content,
         other => return Err(format!("fs_write(): el contenido debe ser string, se recibió {:?}", other)),
     };
-    if content.len() > MAX_FS_FILE_BYTES {
-        return Err(format!("fs_write(): el contenido supera el límite de {MAX_FS_FILE_BYTES} bytes"));
-    }
-    use std::io::Write;
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)
-        .map_err(|error| format!("fs_write(): no se pudo crear '{}': {error}", path))?;
-    if let Err(error) = file.write_all(content.as_bytes()).and_then(|_| file.flush()) {
-        // Never unlink by pathname after closing the handle: another process
-        // could replace the path between close and unlink (TOCTOU).
-        // A partial file may remain and is reported to the caller.
-        drop(file);
-        return Err(format!(
-            "fs_write(): error escribiendo '{}': {error}; puede quedar un archivo parcial",
-            path
-        ));
-    }
+    crate::stdlib_fs::write_file_exclusive(&path, &content)
+        .map_err(|error| error.to_string())?;
     Ok(Value::Bool(true))
 }
-
 
 #[derive(Debug, Clone, PartialEq)]
 enum Flow {

@@ -301,11 +301,11 @@ pub fn emit_array_index_object(expression: &Expression, output: &Path) -> Result
         return Err("La indexación Cranelift inicial requiere un Array literal".into());
     };
     let literals = items.iter().map(scalar_literal).collect::<Result<Vec<_>, _>>()?;
-    let ExprKind::Number(index_value) = index.kind else {
+    let ExprKind::Number(index_value) = &index.kind else {
         return Err("El índice Cranelift inicial debe ser un literal number".into());
     };
-    if !index_value.is_finite() || index_value < 0.0 || index_value.fract() != 0.0
-        || index_value > usize::MAX as f64
+    if !index_value.is_finite() || *index_value < 0.0 || index_value.fract() != 0.0
+        || *index_value >= (usize::MAX as f64)
     {
         return Err("El índice debe ser un entero no negativo representable".into());
     }

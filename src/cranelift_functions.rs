@@ -8,7 +8,7 @@
 use std::{collections::{HashMap, HashSet}, path::Path};
 
 use crate::{
-    hir::{BinaryOp, BindingId, ExprKind, Expression, FunctionId, Program, StmtKind, Statement},
+    hir::{BinaryOp, BindingId, Builtin, ExprKind, Expression, FunctionId, Program, StmtKind, Statement},
     memory::{self, ActivationBindingSlot, MemoryPlan},
 };
 use crate::cranelift_typed::{TypedValue, ValueType, Values};
@@ -37,6 +37,7 @@ struct RuntimeFunctionRefs {
     map_set: cranelift_codegen::ir::FuncRef,
     record_error: cranelift_codegen::ir::FuncRef,
     print: cranelift_codegen::ir::FuncRef,
+    io_read_line: cranelift_codegen::ir::FuncRef,
 }
 
 fn record_runtime_status(
@@ -649,6 +650,7 @@ fn expression_uses_array_runtime(expression: &Expression) -> bool {
         ExprKind::Ternary { condition, when_true, when_false } =>
             expression_uses_array_runtime(condition) || expression_uses_array_runtime(when_true) || expression_uses_array_runtime(when_false),
         ExprKind::Map(_) => true,
+        ExprKind::BuiltinCall { builtin: Builtin::IoReadLine, .. } => true,
         ExprKind::BuiltinCall { args, .. } | ExprKind::Call { args, .. } =>
             args.iter().any(expression_uses_array_runtime),
         _ => false,
@@ -771,6 +773,12 @@ fn infer_expression_type(
         ExprKind::Number(_) => return Err("NaN e infinito no están soportados en funciones Cranelift".into()),
         ExprKind::Bool(_) => Some(ValueType::Bool),
         ExprKind::String(_) => Some(ValueType::String),
+        ExprKind::BuiltinCall { builtin: Builtin::IoReadLine, args } => {
+            if !args.is_empty() { return Err(format!("io_read_line() esperaba 0 argumentos y recibió {}", args.len())); }
+            Some(ValueType::String)
+        }
+        ExprKind::BuiltinCall { builtin, .. } => return Err(format!("Builtin {:?} todavía no está soportado por Cranelift", builtin)),
+        ExprKind::Builtin(builtin) => return Err(format!("Builtin {:?} requiere llamada explícita", builtin)),
         ExprKind::Map(entries) => {
             let mut value_type = None;
             for (key, value) in entries {
@@ -1399,12 +1407,27 @@ fn lower_expression_with_calls(
             builder.seal_block(merge_block);
             Ok(TypedValue { value: result, ty: yes_type })
         }
-        ExprKind::Builtin(builtin) => Err(format!(
-            "Builtin {:?} no soportado por Cranelift: falta una implementación en el runtime standalone",
-            builtin
-        )),
+        ExprKind::Builtin(builtin) => Err(format!("Builtin {:?} requiere llamada explícita", builtin)),
+        ExprKind::BuiltinCall { builtin: Builtin::IoReadLine, args } => {
+            if !args.is_empty() {
+                return Err(format!("io_read_line() esperaba 0 argumentos y recibió {}", args.len()));
+            }
+            let helpers = runtime_helpers.ok_or_else(|| "Runtime Cranelift de io_read_line no declarado".to_string())?;
+            let slot = builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+            let output = builder.ins().stack_addr(pointer_type, slot, 0);
+            let tag = builder.ins().iconst(types::I32, 3);
+            let flags = builder.ins().iconst(types::I32, 0);
+            let payload = builder.ins().iconst(types::I64, 0);
+            builder.ins().store(MemFlagsData::new(), tag, output, 0);
+            builder.ins().store(MemFlagsData::new(), flags, output, 4);
+            builder.ins().store(MemFlagsData::new(), payload, output, 8);
+            let call = builder.ins().call(helpers.io_read_line, &[runtime_context, output]);
+            let status = builder.inst_results(call)[0];
+            record_runtime_status(builder, runtime_context, status, helpers);
+            Ok(TypedValue { value: output, ty: ValueType::String })
+        }
         ExprKind::BuiltinCall { builtin, .. } => Err(format!(
-            "Builtin {:?} no soportado por Cranelift: falta una implementación en el runtime standalone",
+            "Builtin {:?} todavía no está soportado por Cranelift",
             builtin
         )),
         _ => crate::cranelift_typed::lower_expression(builder, expression, values),
@@ -1573,8 +1596,13 @@ pub fn emit_function_object(
         print_signature.returns.push(AbiParam::new(types::I32));
         let print_id = module.declare_function("hl_cranelift_print", Linkage::Import, &print_signature)
             .map_err(|error| error.to_string())?;
+        let mut io_read_line_signature = module.make_signature();
+        io_read_line_signature.params.extend([AbiParam::new(pointer_type), AbiParam::new(pointer_type)]);
+        io_read_line_signature.returns.push(AbiParam::new(types::I32));
+        let io_read_line_id = module.declare_function("hl_cranelift_io_read_line", Linkage::Import, &io_read_line_signature)
+            .map_err(|error| error.to_string())?;
 
-        Some((array_new_id, array_clone_id, array_len_id, array_get_id, array_set_id, string_new_id, string_len_id, string_index_id, map_new_id, map_clone_id, map_len_id, map_get_id, map_set_id, record_error_id, print_id))
+        Some((array_new_id, array_clone_id, array_len_id, array_get_id, array_set_id, string_new_id, string_len_id, string_index_id, map_new_id, map_clone_id, map_len_id, map_get_id, map_set_id, record_error_id, print_id, io_read_line_id))
     } else {
         None
     };
@@ -1622,7 +1650,7 @@ pub fn emit_function_object(
             let local_function_refs: HashMap<_, _> = function_refs.iter()
                 .map(|(id, function_ref)| (*id, module.declare_func_in_func(*function_ref, builder.func)))
                 .collect();
-            let runtime_helpers = runtime_helper_ids.map(|(array_new_id, array_clone_id, array_len_id, array_get_id, array_set_id, string_new_id, string_len_id, string_index_id, map_new_id, map_clone_id, map_len_id, map_get_id, map_set_id, record_error_id, print_id)| RuntimeFunctionRefs {
+            let runtime_helpers = runtime_helper_ids.map(|(array_new_id, array_clone_id, array_len_id, array_get_id, array_set_id, string_new_id, string_len_id, string_index_id, map_new_id, map_clone_id, map_len_id, map_get_id, map_set_id, record_error_id, print_id, io_read_line_id)| RuntimeFunctionRefs {
                 array_new: module.declare_func_in_func(array_new_id, builder.func),
                 array_clone: module.declare_func_in_func(array_clone_id, builder.func),
                 array_len: module.declare_func_in_func(array_len_id, builder.func),
@@ -1638,6 +1666,7 @@ pub fn emit_function_object(
                 map_set: module.declare_func_in_func(map_set_id, builder.func),
                 record_error: module.declare_func_in_func(record_error_id, builder.func),
                 print: module.declare_func_in_func(print_id, builder.func),
+                io_read_line: module.declare_func_in_func(io_read_line_id, builder.func),
             });
             let activation = &memory.function_activations[&function.id];
             let parameters = builder.block_params(entry).to_vec();
@@ -1823,7 +1852,7 @@ pub fn emit_function_object(
         let local_function_refs: HashMap<_, _> = function_refs.iter()
             .map(|(id, function_ref)| (*id, module.declare_func_in_func(*function_ref, builder.func)))
             .collect();
-        let runtime_helpers = runtime_helper_ids.map(|(array_new_id, array_clone_id, array_len_id, array_get_id, array_set_id, string_new_id, string_len_id, string_index_id, map_new_id, map_clone_id, map_len_id, map_get_id, map_set_id, record_error_id, print_id)| RuntimeFunctionRefs {
+        let runtime_helpers = runtime_helper_ids.map(|(array_new_id, array_clone_id, array_len_id, array_get_id, array_set_id, string_new_id, string_len_id, string_index_id, map_new_id, map_clone_id, map_len_id, map_get_id, map_set_id, record_error_id, print_id, io_read_line_id)| RuntimeFunctionRefs {
             array_new: module.declare_func_in_func(array_new_id, builder.func),
             array_clone: module.declare_func_in_func(array_clone_id, builder.func),
             array_len: module.declare_func_in_func(array_len_id, builder.func),
@@ -1839,6 +1868,7 @@ pub fn emit_function_object(
             map_set: module.declare_func_in_func(map_set_id, builder.func),
             record_error: module.declare_func_in_func(record_error_id, builder.func),
                 print: module.declare_func_in_func(print_id, builder.func),
+                io_read_line: module.declare_func_in_func(io_read_line_id, builder.func),
         });
         let mut values = Values::new();
         let mut cell_ptrs = HashMap::new();

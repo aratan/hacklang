@@ -491,4 +491,97 @@ mod tests {
         std::fs::remove_file(object).expect("remove generated object");
         std::fs::remove_file(shared).expect("remove linked object");
     }
+    #[test]
+    #[ignore = "requires the standalone Cranelift runtime; invoked explicitly by CI"]
+    fn generated_function_executes_local_arrays_and_propagates_runtime_errors() {
+        use crate::{hir, lexer::Lexer, memory, parser::Parser};
+
+        fn emit(source: &str, object: &Path) -> crate::hir::Program {
+            let mut lexer = Lexer::new(source.to_string());
+            let tokens = lexer.tokenize().expect("tokenize function source");
+            let mut parser = Parser::new(tokens);
+            let ast = parser.parse_program().expect("parse function source");
+            let program = hir::lower(&ast).expect("lower function source");
+            let plan = memory::plan(&program);
+            crate::cranelift_functions::emit_function_object(&program, &plan, object)
+                .expect("emit function object with local arrays");
+            program
+        }
+
+        fn link_object(object: &Path, shared: &Path, runtime_dir: &Path) {
+            let link = Command::new("ld")
+                .arg("-shared").arg("-o").arg(shared).arg(object)
+                .arg("-L").arg(runtime_dir).arg("-lhacklang_cranelift_runtime")
+                .arg("-rpath").arg(runtime_dir)
+                .output().expect("link generated function object");
+            assert!(link.status.success(), "function object link failed: {}",
+                String::from_utf8_lossy(&link.stderr));
+        }
+
+        let runtime_dir = std::env::current_dir().expect("repository working directory")
+            .join("target/cranelift-runtime/release");
+        let stem = format!("hacklang-cranelift-function-arrays-{}", std::process::id());
+
+        // The second binding exercises the runtime's deep-copy array helper.
+        let source = "let inspect = |n| (let values = [10, 20, 30]; let copied = values; return copied[2 - 1] + len(values) + n;);";
+        let object = std::env::temp_dir().join(format!("{stem}.o"));
+        let shared = std::env::temp_dir().join(format!("{stem}.so"));
+        let program = emit(source, &object);
+        let function_id = program.functions[0].id.0;
+        link_object(&object, &shared, &runtime_dir);
+        let path = CString::new(shared.to_string_lossy().as_bytes()).unwrap();
+        let handle = unsafe { dlopen(path.as_ptr(), 2) };
+        assert!(!handle.is_null(), "dlopen failed for local-array function object");
+        let symbol = CString::new(format!("hl_fn_{function_id}")).unwrap();
+        let address = unsafe { dlsym(handle, symbol.as_ptr()) };
+        assert!(!address.is_null(), "local-array function symbol missing");
+        let function: extern "C" fn(*mut HlCraneliftContext, f64) -> f64 =
+            unsafe { std::mem::transmute(address) };
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(1000, 16384, &mut context), 0);
+        assert_eq!(function(context, 1.0), 24.0);
+        assert_eq!(function(context, 5.0), 28.0, "each invocation must have an independent activation");
+        let mut message = [0u8; 128];
+        let mut message_length = 0usize;
+        let mut error_code = -1i32;
+        assert_eq!(hl_cranelift_context_last_error(context, message.as_mut_ptr(), message.len(),
+            &mut message_length, &mut error_code), 0);
+        assert_eq!(error_code, 0, "successful local-array execution must not leave a runtime error");
+        assert_eq!(hl_cranelift_context_destroy(context), 0);
+        assert_eq!(unsafe { dlclose(handle) }, 0);
+        std::fs::remove_file(&object).expect("remove function object");
+        std::fs::remove_file(&shared).expect("remove linked function object");
+
+        // A runtime index failure is recorded in the same context and remains
+        // observable even though the current function ABI returns a scalar.
+        let failing_source = "let inspect = |n| (let values = [10, 20]; return values[n];);";
+        let failing_object = std::env::temp_dir().join(format!("{stem}-oob.o"));
+        let failing_shared = std::env::temp_dir().join(format!("{stem}-oob.so"));
+        let failing_program = emit(failing_source, &failing_object);
+        let failing_id = failing_program.functions[0].id.0;
+        link_object(&failing_object, &failing_shared, &runtime_dir);
+        let failing_path = CString::new(failing_shared.to_string_lossy().as_bytes()).unwrap();
+        let failing_handle = unsafe { dlopen(failing_path.as_ptr(), 2) };
+        assert!(!failing_handle.is_null(), "dlopen failed for bounds-error function object");
+        let failing_symbol = CString::new(format!("hl_fn_{failing_id}")).unwrap();
+        let failing_address = unsafe { dlsym(failing_handle, failing_symbol.as_ptr()) };
+        assert!(!failing_address.is_null(), "bounds-error function symbol missing");
+        let failing_function: extern "C" fn(*mut HlCraneliftContext, f64) -> f64 =
+            unsafe { std::mem::transmute(failing_address) };
+        let mut failing_context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(1000, 16384, &mut failing_context), 0);
+        assert_eq!(failing_function(failing_context, 9.0), 0.0);
+        let mut failing_message = [0u8; 128];
+        let mut failing_length = 0usize;
+        let mut failing_code = 0i32;
+        assert_eq!(hl_cranelift_context_last_error(failing_context, failing_message.as_mut_ptr(),
+            failing_message.len(), &mut failing_length, &mut failing_code), 0);
+        assert_eq!(failing_code, 11, "out-of-bounds status must survive the scalar function ABI");
+        assert!(failing_length > 0);
+        assert_eq!(hl_cranelift_context_destroy(failing_context), 0);
+        assert_eq!(unsafe { dlclose(failing_handle) }, 0);
+        std::fs::remove_file(&failing_object).expect("remove failing function object");
+        std::fs::remove_file(&failing_shared).expect("remove linked failing function object");
+    }
+
 }

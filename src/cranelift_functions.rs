@@ -1122,11 +1122,11 @@ fn lower_expression_with_calls(
     values: &Values,
     bindings: &HashMap<BindingId, FunctionId>,
     returns: &HashMap<FunctionId, ValueType>,
+    parameter_types: &HashMap<FunctionId, Vec<ValueType>>,
     function_refs: &HashMap<FunctionId, cranelift_codegen::ir::FuncRef>,
     arities: &HashMap<FunctionId, usize>,
     cell_ptrs: &HashMap<BindingId, cranelift_codegen::ir::Value>,
     function_captures: &HashMap<FunctionId, Vec<BindingId>>,
-    parameter_types: &HashMap<FunctionId, Vec<ValueType>>,
     runtime_helpers: Option<&RuntimeFunctionRefs>,
     pointer_type: cranelift_codegen::ir::Type,
 ) -> Result<TypedValue, String> {

@@ -128,7 +128,7 @@ The standalone runtime exports `hl_cranelift_print(context, value)`, `hl_craneli
 3. Load it with `dlopen(RTLD_NOW)`; runtime ABI symbols are exported from the Rust `hl` host executable by the platform-specific `build.rs` linker argument.
 4. Create the runtime context, invoke `hl_entry`, report sticky diagnostics or copy the output buffer, then destroy the context and remove temporary files.
 
-The command currently targets Linux x86_64. It executes native machine code, including `print`, `io_read_line`, `fs_read` and `fs_write`, without invoking the C backend. It is a native-code runner hosted inside the `hl` executable, **not yet a separately distributable executable generated per program**. The C-free CI gate builds the Rust host/runtime with bundled `rust-lld` after removing GCC/Clang, while retaining libc/libgcc development link inputs.
+The command currently targets Linux x86_64. It executes native machine code, including `print`, `io_read_line`, `fs_read` and `fs_write`, without invoking the C backend. It is a native-code runner hosted inside the `hl` executable, **not yet a separately distributable executable generated per program**. The C-free CI gate builds the Rust host/runtime with bundled `rust-lld` through a small linker-driver script that supplies the Linux CRT objects after removing GCC/Clang; only libc/libgcc development link inputs remain.
 
 ## HIR coverage matrix (experimental; bounded subset)
 

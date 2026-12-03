@@ -297,3 +297,37 @@ jobs:
           "$hl" build "$source" -o "$temp_dir/installed-native" > /dev/null
           "$temp_dir/installed-native" > "$temp_dir/installed-native.out"
           diff -u "$temp_dir/installed-interpreter.out" "$temp_dir/installed-native.out"
+
+  cranelift-no-c:
+    name: Cranelift without GCC or Clang
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Select Rust's self-contained LLD and remove C compilers
+        shell: bash
+        run: |
+          set -euo pipefail
+          host="$(rustc -vV | sed -n 's/^host: //p')"
+          rust_lld="$(rustc --print sysroot)/lib/rustlib/$host/bin/rust-lld"
+          test -x "$rust_lld"
+          sudo apt-get purge -y gcc g++ clang clang-14 clang-15 clang-16 clang-17 clang-18 gcc-12 gcc-13 g++-12 g++-13 || true
+          export PATH="$HOME/.cargo/bin:/usr/bin:/bin"
+          for compiler in cc gcc g++ c++ clang; do
+            if command -v "$compiler" >/dev/null 2>&1 && test -x "$(command -v "$compiler")"; then
+              echo "C compiler still available: $compiler ($(command -v "$compiler"))" >&2
+              exit 1
+            fi
+          done
+          command -v ld
+          echo "RUSTFLAGS=-C linker-flavor=ld.lld -C linker=$rust_lld" >> "$GITHUB_ENV"
+          echo "HACKLANG_DIRECT_LINKER=1" >> "$GITHUB_ENV"
+          echo "PATH=$PATH" >> "$GITHUB_ENV"
+      - name: Build and test standalone runtime without C compiler
+        run: |
+          cargo test --manifest-path runtime/cranelift/Cargo.toml --target-dir target/cranelift-runtime
+          cargo build --manifest-path runtime/cranelift/Cargo.toml --release --target-dir target/cranelift-runtime
+      - name: Execute native Cranelift CLI builtins without C compiler
+        run: cargo test --test cranelift_cli

@@ -71,7 +71,6 @@ pub(crate) fn lower_statements_with(
                         ValueType::Number => types::F64,
                         ValueType::Bool => types::I8,
                         ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String => types::I64,
-                        ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String => types::I64,
                     };
                     (*binding, builder.append_block_param(merge_block, ty))
                 }).collect();

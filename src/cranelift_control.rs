@@ -183,6 +183,7 @@ pub(crate) fn lower_statements_with(
                 let value = lower_expr(builder, expression, values)?;
                 let result = match value.ty {
                     ValueType::Number => value.value,
+                    ValueType::ArrayNumber | ValueType::ArrayBool => return Err("No se pueden devolver arrays desde funciones Cranelift todavía".into()),
                     ValueType::Bool => {
                         let condition = builder.ins().icmp_imm_u(IntCC::NotEqual, value.value, 0);
                         let yes = builder.ins().f64const(1.0);

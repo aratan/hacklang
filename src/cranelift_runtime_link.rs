@@ -493,7 +493,7 @@ mod tests {
     }
     #[test]
     #[ignore = "requires the standalone Cranelift runtime; invoked explicitly by CI"]
-    fn generated_function_executes_local_arrays_and_propagates_runtime_errors() {
+    fn generated_function_executes_local_aggregates_and_propagates_runtime_errors() {
         use crate::{hir, lexer::Lexer, memory, parser::Parser};
 
         fn emit(source: &str, object: &Path) -> crate::hir::Program {
@@ -606,6 +606,67 @@ mod tests {
         assert_eq!(unsafe { dlclose(string_handle) }, 0);
         std::fs::remove_file(&string_object).expect("remove string function object");
         std::fs::remove_file(&string_shared).expect("remove linked string function object");
+
+        // Ordered maps preserve duplicate keys and first-match lookup semantics.
+        let map_source = "let inspect = |n| (let original = @(\\\"dup\\\": 10, \\\"dup\\\": 20); let copy = original; return copy[\\\"dup\\\"] + len(original) + n;); let caller = |n| inspect(n) + 1;";
+        let map_object = std::env::temp_dir().join(format!("{stem}-map.o"));
+        let map_shared = std::env::temp_dir().join(format!("{stem}-map.so"));
+        let map_program = emit(map_source, &map_object);
+        let map_id = map_program.functions[1].id.0;
+        link_object(&map_object, &map_shared, &runtime_dir);
+        let map_path = CString::new(map_shared.to_string_lossy().as_bytes()).unwrap();
+        let map_handle = unsafe { dlopen(map_path.as_ptr(), 2) };
+        assert!(!map_handle.is_null(), "dlopen failed for local-map function object");
+        let map_symbol = CString::new(format!("hl_fn_{map_id}")).unwrap();
+        let map_address = unsafe { dlsym(map_handle, map_symbol.as_ptr()) };
+        assert!(!map_address.is_null(), "local-map function symbol missing");
+        let map_function: extern "C" fn(*mut HlCraneliftContext, f64) -> f64 =
+            unsafe { std::mem::transmute(map_address) };
+        let mut map_context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(1000, 16384, &mut map_context), 0);
+        assert_eq!(map_function(map_context, 1.0), 14.0,
+            "map lookup must return the first duplicate key and preserve map length");
+        assert_eq!(map_function(map_context, 5.0), 18.0);
+        let mut map_message = [0u8; 128];
+        let mut map_message_length = 0usize;
+        let mut map_error_code = -1i32;
+        assert_eq!(hl_cranelift_context_last_error(map_context, map_message.as_mut_ptr(),
+            map_message.len(), &mut map_message_length, &mut map_error_code), 0);
+        assert_eq!(map_error_code, 0);
+        assert_eq!(hl_cranelift_context_destroy(map_context), 0);
+        assert_eq!(unsafe { dlclose(map_handle) }, 0);
+        std::fs::remove_file(&map_object).expect("remove map function object");
+        std::fs::remove_file(&map_shared).expect("remove linked map function object");
+
+        // A missing map key records its status through the same sticky context.
+        let missing_map_source = "let inspect = |n| (let values = @(\\\"present\\\": 10); return values[\\\"missing\\\"];);";
+        let missing_map_object = std::env::temp_dir().join(format!("{stem}-map-missing.o"));
+        let missing_map_shared = std::env::temp_dir().join(format!("{stem}-map-missing.so"));
+        let missing_map_program = emit(missing_map_source, &missing_map_object);
+        let missing_map_id = missing_map_program.functions[0].id.0;
+        link_object(&missing_map_object, &missing_map_shared, &runtime_dir);
+        let missing_map_path = CString::new(missing_map_shared.to_string_lossy().as_bytes()).unwrap();
+        let missing_map_handle = unsafe { dlopen(missing_map_path.as_ptr(), 2) };
+        assert!(!missing_map_handle.is_null(), "dlopen failed for missing-map-key function object");
+        let missing_map_symbol = CString::new(format!("hl_fn_{missing_map_id}")).unwrap();
+        let missing_map_address = unsafe { dlsym(missing_map_handle, missing_map_symbol.as_ptr()) };
+        assert!(!missing_map_address.is_null(), "missing-map-key function symbol missing");
+        let missing_map_function: extern "C" fn(*mut HlCraneliftContext, f64) -> f64 =
+            unsafe { std::mem::transmute(missing_map_address) };
+        let mut missing_map_context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(1000, 16384, &mut missing_map_context), 0);
+        assert_eq!(missing_map_function(missing_map_context, 0.0), 0.0);
+        let mut missing_message = [0u8; 128];
+        let mut missing_length = 0usize;
+        let mut missing_code = 0i32;
+        assert_eq!(hl_cranelift_context_last_error(missing_map_context, missing_message.as_mut_ptr(),
+            missing_message.len(), &mut missing_length, &mut missing_code), 0);
+        assert_eq!(missing_code, 12, "missing map key status must survive the scalar function ABI");
+        assert!(missing_length > 0);
+        assert_eq!(hl_cranelift_context_destroy(missing_map_context), 0);
+        assert_eq!(unsafe { dlclose(missing_map_handle) }, 0);
+        std::fs::remove_file(&missing_map_object).expect("remove missing-map-key object");
+        std::fs::remove_file(&missing_map_shared).expect("remove missing-map-key shared object");
 
         // A runtime index failure is recorded in the same context and remains
         // observable even though the current function ABI returns a scalar.

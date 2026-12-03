@@ -1771,13 +1771,13 @@ pub fn emit_function_object(
                     let mut return_value = |builder: &mut FunctionBuilder<'_>, value: TypedValue| {
                         emit_function_return(builder, value, function_return_type, return_output_pointer)
                     };
+                    let mut print_value = |builder: &mut FunctionBuilder<'_>, value: TypedValue| {
+                        let helpers = runtime_helpers.as_ref()
+                            .ok_or_else(|| "Runtime Cranelift de salida no declarado".to_string())?;
+                        lower_print_value(builder, runtime_context, value, helpers, pointer_type)
+                    };
                     let reachable = lower_statements_with(
                         &mut builder, &function.body.statements, &mut values, &mut loops,
-                        let mut print_value = |builder: &mut FunctionBuilder<'_>, value: TypedValue| {
-                            let helpers = runtime_helpers.as_ref()
-                                .ok_or_else(|| "Runtime Cranelift de salida no declarado".to_string())?;
-                            lower_print_value(builder, runtime_context, value, helpers, pointer_type)
-                        };
                         &mut lower_expr, &mut write_binding, &mut write_index, &mut return_value, &mut print_value
                     )?;
                     if reachable {

@@ -2104,10 +2104,10 @@ mod tests {
 
 
     #[test]
-    fn io_read_line_builtin_lowers_to_standalone_runtime_import() {
+    fn standard_library_builtins_lower_to_standalone_runtime_imports() {
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         {
-            let object = compile("let line = io_read_line(); print line;");
+            let object = compile("let line = io_read_line(); let data = fs_read(\"input.txt\"); let ok = fs_write(\"output.txt\", data); print line;");
             let symbols = std::process::Command::new("nm")
                 .arg("-u")
                 .arg(&object)
@@ -2115,7 +2115,9 @@ mod tests {
                 .expect("inspect generated object imports");
             assert!(symbols.status.success(), "nm failed: {}", String::from_utf8_lossy(&symbols.stderr));
             let undefined = String::from_utf8_lossy(&symbols.stdout);
-            assert!(undefined.contains("hl_cranelift_io_read_line"), "missing builtin runtime import: {undefined}");
+            for symbol in ["hl_cranelift_io_read_line", "hl_cranelift_fs_read", "hl_cranelift_fs_write"] {
+                assert!(undefined.contains(symbol), "missing builtin runtime import {symbol}: {undefined}");
+            }
             let _ = std::fs::remove_file(object);
         }
     }

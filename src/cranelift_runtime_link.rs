@@ -800,7 +800,7 @@ mod tests {
 
         // Aggregate parameters are passed as HlCraneliftValue pointers and
         // materialized in the callee's FunctionActivationPlan frame slots.
-        let array_parameter_source = "let consume = |items| (return len(items) + items[1];); let caller = |n| consume([10, 20]) + n; let expected = caller(1);";
+        let array_parameter_source = "let consume = |items| (return len(items) + items[1];); let caller = |n| (return consume([10, 20]) + n;); let expected = caller(1);";
         let array_parameter_expected = interpret_number(array_parameter_source, "expected");
         let (array_parameter_actual, array_parameter_error) = run_generated_function(
             array_parameter_source, 1, 1.0, &runtime_dir, &stem, "array-parameter"

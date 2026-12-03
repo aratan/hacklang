@@ -17,6 +17,7 @@ mod hir_native;
 mod parser;
 mod evaluador;
 mod stdlib_io;
+mod stdlib_fs;
 mod type_checker;
 mod formatter;
 mod native;

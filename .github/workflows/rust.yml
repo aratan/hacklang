@@ -35,6 +35,7 @@ jobs:
           runtime="target/cranelift-runtime/release/libhacklang_cranelift_runtime.so"
           test -f "$runtime"
           nm -D "$runtime" | grep -q ' T hl_cranelift_value_truthy'
+          nm -D "$runtime" | grep -q ' T hl_cranelift_context_record_error'
           nm -D "$runtime" | grep -q ' T hl_cranelift_number_add'
           nm -D "$runtime" | grep -q ' T hl_cranelift_array_new'
           nm -D "$runtime" | grep -q ' T hl_cranelift_array_len'

@@ -24,7 +24,8 @@ impl fmt::Display for FsError {
         match self {
             Self::Disabled(operation) => write!(f, "{operation}: filesystem deshabilitado; concede permiso con HACKLANG_ALLOW_FS=1"),
             Self::InvalidPath(operation) => write!(f, "{operation}: ruta vacía, demasiado larga o con NUL"),
-            Self::TooLarge(operation) => write!(f, "{operation}: se supera el límite de {} bytes", MAX_FS_FILE_BYTES),
+            Self::TooLarge(operation) if *operation == "fs_read()" => write!(f, "fs_read(): el fichero supera el límite de {} bytes", MAX_FS_FILE_BYTES),
+            Self::TooLarge(operation) => write!(f, "{operation}: el contenido supera el límite de {} bytes", MAX_FS_FILE_BYTES),
             Self::InvalidUtf8(path) => write!(f, "fs_read(): '{}' no contiene UTF-8 válido", path),
             Self::Open { operation, path, source } => write!(f, "{operation}: no se pudo abrir '{}': {source}", path),
             Self::Read { operation, path, source } => write!(f, "{operation}: error leyendo '{}': {source}", path),

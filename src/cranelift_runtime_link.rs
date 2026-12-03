@@ -523,11 +523,12 @@ mod tests {
         let stem = format!("hacklang-cranelift-function-arrays-{}", std::process::id());
 
         // The second binding exercises the runtime's deep-copy array helper.
-        let source = "let inspect = |n| (let values = [10, 20, 30]; let copied = values; return copied[2 - 1] + len(values) + n;);";
+        let source = "let inspect = |n| (let values = [10, 20, 30]; let copied = values; return copied[2 - 1] + len(values) + n;); let caller = |n| inspect(n) + 1;";
         let object = std::env::temp_dir().join(format!("{stem}.o"));
         let shared = std::env::temp_dir().join(format!("{stem}.so"));
         let program = emit(source, &object);
-        let function_id = program.functions[0].id.0;
+        assert_eq!(program.functions.len(), 2);
+        let function_id = program.functions[1].id.0;
         link_object(&object, &shared, &runtime_dir);
         let path = CString::new(shared.to_string_lossy().as_bytes()).unwrap();
         let handle = unsafe { dlopen(path.as_ptr(), 2) };
@@ -539,8 +540,8 @@ mod tests {
             unsafe { std::mem::transmute(address) };
         let mut context = core::ptr::null_mut();
         assert_eq!(hl_cranelift_context_create(1000, 16384, &mut context), 0);
-        assert_eq!(function(context, 1.0), 24.0);
-        assert_eq!(function(context, 5.0), 28.0, "each invocation must have an independent activation");
+        assert_eq!(function(context, 1.0), 25.0, "the caller must forward the same runtime context");
+        assert_eq!(function(context, 5.0), 29.0, "each invocation must have an independent activation");
         let mut message = [0u8; 128];
         let mut message_length = 0usize;
         let mut error_code = -1i32;
@@ -551,6 +552,29 @@ mod tests {
         assert_eq!(unsafe { dlclose(handle) }, 0);
         std::fs::remove_file(&object).expect("remove function object");
         std::fs::remove_file(&shared).expect("remove linked function object");
+
+        // Boolean arrays must lower to I8 conditions through the same ABI.
+        let bool_source = "let check = |n| (let flags = [true, false]; if (flags[0]) (return n + 1;); return n;);";
+        let bool_object = std::env::temp_dir().join(format!("{stem}-bool.o"));
+        let bool_shared = std::env::temp_dir().join(format!("{stem}-bool.so"));
+        let bool_program = emit(bool_source, &bool_object);
+        let bool_id = bool_program.functions[0].id.0;
+        link_object(&bool_object, &bool_shared, &runtime_dir);
+        let bool_path = CString::new(bool_shared.to_string_lossy().as_bytes()).unwrap();
+        let bool_handle = unsafe { dlopen(bool_path.as_ptr(), 2) };
+        assert!(!bool_handle.is_null(), "dlopen failed for boolean-array function object");
+        let bool_symbol = CString::new(format!("hl_fn_{bool_id}")).unwrap();
+        let bool_address = unsafe { dlsym(bool_handle, bool_symbol.as_ptr()) };
+        assert!(!bool_address.is_null(), "boolean-array function symbol missing");
+        let bool_function: extern "C" fn(*mut HlCraneliftContext, f64) -> f64 =
+            unsafe { std::mem::transmute(bool_address) };
+        let mut bool_context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(1000, 16384, &mut bool_context), 0);
+        assert_eq!(bool_function(bool_context, 4.0), 5.0);
+        assert_eq!(hl_cranelift_context_destroy(bool_context), 0);
+        assert_eq!(unsafe { dlclose(bool_handle) }, 0);
+        std::fs::remove_file(&bool_object).expect("remove boolean-array function object");
+        std::fs::remove_file(&bool_shared).expect("remove linked boolean-array function object");
 
         // A runtime index failure is recorded in the same context and remains
         // observable even though the current function ABI returns a scalar.

@@ -1,6 +1,6 @@
 # Cranelift runtime ABI
 
-Status: **Number/Bool, UTF-8 String, value-copy Array and ordered Map helpers, plus an opaque execution context with step-budget and heap-budget diagnostics, are implemented in a standalone Rust shared library; a generated Cranelift object calls scalar arithmetic and context step-budget helpers in Linux x86_64 CI; the test suite now also emits an object that calls the array-length helper, with CI validation pending for the current PR head.**
+Status: **Number/Bool, UTF-8 String, value-copy Array and ordered Map helpers, plus an opaque execution context with step-budget and heap-budget diagnostics, are implemented in a standalone Rust shared library; a generated Cranelift object calls scalar arithmetic and context step-budget helpers in Linux x86_64 CI; the test suite now also emits an object that calls the array-length helper; the pull-request CI for the current PR head has passed, including standalone runtime build, symbol checks, generated helper call, C ABI smoke test, interpreter/native parity and release CLI checks.**
 
 The C backend remains the product backend. The Cranelift object emitters remain isolated from `hl run` and `hl build`.
 

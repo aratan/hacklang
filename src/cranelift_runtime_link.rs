@@ -576,6 +576,37 @@ mod tests {
         std::fs::remove_file(&bool_object).expect("remove boolean-array function object");
         std::fs::remove_file(&bool_shared).expect("remove linked boolean-array function object");
 
+        // UTF-8 strings are immutable context-owned values; copies preserve the handle,
+        // while indexing returns a new one-character string by Unicode scalar.
+        let string_source = "let inspect = |n| (let text = \"aé🙂\"; let copy = text; return len(copy) + len(text[1]) + n;); let caller = |n| inspect(n) + 1;";
+        let string_object = std::env::temp_dir().join(format!("{stem}-string.o"));
+        let string_shared = std::env::temp_dir().join(format!("{stem}-string.so"));
+        let string_program = emit(string_source, &string_object);
+        let string_id = string_program.functions[1].id.0;
+        link_object(&string_object, &string_shared, &runtime_dir);
+        let string_path = CString::new(string_shared.to_string_lossy().as_bytes()).unwrap();
+        let string_handle = unsafe { dlopen(string_path.as_ptr(), 2) };
+        assert!(!string_handle.is_null(), "dlopen failed for local-string function object");
+        let string_symbol = CString::new(format!("hl_fn_{string_id}")).unwrap();
+        let string_address = unsafe { dlsym(string_handle, string_symbol.as_ptr()) };
+        assert!(!string_address.is_null(), "local-string function symbol missing");
+        let string_function: extern "C" fn(*mut HlCraneliftContext, f64) -> f64 =
+            unsafe { std::mem::transmute(string_address) };
+        let mut string_context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(1000, 16384, &mut string_context), 0);
+        assert_eq!(string_function(string_context, 1.0), 6.0,
+            "UTF-8 length must count three Unicode scalars and string index must return one scalar");
+        let mut string_message = [0u8; 128];
+        let mut string_message_length = 0usize;
+        let mut string_error_code = -1i32;
+        assert_eq!(hl_cranelift_context_last_error(string_context, string_message.as_mut_ptr(),
+            string_message.len(), &mut string_message_length, &mut string_error_code), 0);
+        assert_eq!(string_error_code, 0);
+        assert_eq!(hl_cranelift_context_destroy(string_context), 0);
+        assert_eq!(unsafe { dlclose(string_handle) }, 0);
+        std::fs::remove_file(&string_object).expect("remove string function object");
+        std::fs::remove_file(&string_shared).expect("remove linked string function object");
+
         // A runtime index failure is recorded in the same context and remains
         // observable even though the current function ABI returns a scalar.
         let failing_source = "let inspect = |n| (let values = [10, 20]; return values[n];);";

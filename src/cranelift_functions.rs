@@ -247,6 +247,7 @@ fn infer_return_types(
 
 fn lower_expression_with_calls(
     builder: &mut FunctionBuilder<'_>,
+    runtime_context: cranelift_codegen::ir::Value,
     expression: &Expression,
     values: &Values,
     bindings: &HashMap<BindingId, FunctionId>,
@@ -272,7 +273,9 @@ fn lower_expression_with_calls(
             if args.len() != expected_arity {
                 return Err(format!("La función esperaba {} argumentos y recibió {}", expected_arity, args.len()));
             }
-            let mut lowered_args = Vec::with_capacity(args.len() + function_captures.get(&target).map_or(0, Vec::len));
+            let mut lowered_args = Vec::with_capacity(1 + args.len() + function_captures.get(&target).map_or(0, Vec::len));
+            // Every generated function shares the caller's runtime context.
+            lowered_args.push(runtime_context);
             for captured in function_captures.get(&target).into_iter().flatten() {
                 let pointer = cell_ptrs.get(captured).copied().ok_or_else(|| format!(
                     "FunctionId {} requiere la celda compartida de BindingId {}",
@@ -281,7 +284,7 @@ fn lower_expression_with_calls(
                 lowered_args.push(pointer);
             }
             for argument in args {
-                let value = lower_expression_with_calls(builder, argument, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures)?;
+                let value = lower_expression_with_calls(builder, runtime_context, argument, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures)?;
                 if value.ty != ValueType::Number {
                     return Err("La primera ABI de funciones Cranelift solo admite parámetros number".into());
                 }
@@ -302,8 +305,8 @@ fn lower_expression_with_calls(
             }
         }
         ExprKind::Binary { op, left, right } => {
-            let left = lower_expression_with_calls(builder, left, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures)?;
-            let right = lower_expression_with_calls(builder, right, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures)?;
+            let left = lower_expression_with_calls(builder, runtime_context, left, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures)?;
+            let right = lower_expression_with_calls(builder, runtime_context, right, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures)?;
             if left.ty != right.ty { return Err("Tipos incompatibles en operación Cranelift".into()); }
             match op {
                 BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => {
@@ -335,7 +338,7 @@ fn lower_expression_with_calls(
             }
         }
         ExprKind::Ternary { condition, when_true, when_false } => {
-            let condition = lower_expression_with_calls(builder, condition, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures)?;
+            let condition = lower_expression_with_calls(builder, runtime_context, condition, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures)?;
             if condition.ty != ValueType::Bool { return Err("La condición ternaria debe ser bool".into()); }
 
             let mut known_types: HashMap<_, _> = values.iter()
@@ -367,13 +370,13 @@ fn lower_expression_with_calls(
 
             builder.switch_to_block(then_block);
             builder.seal_block(then_block);
-            let yes = lower_expression_with_calls(builder, when_true, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures)?;
+            let yes = lower_expression_with_calls(builder, runtime_context, when_true, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures)?;
             if yes.ty != yes_type { return Err("Tipo inesperado en la rama verdadera".into()); }
             builder.ins().jump(merge_block, &[BlockArg::Value(yes.value)]);
 
             builder.switch_to_block(else_block);
             builder.seal_block(else_block);
-            let no = lower_expression_with_calls(builder, when_false, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures)?;
+            let no = lower_expression_with_calls(builder, runtime_context, when_false, values, bindings, returns, function_refs, arities, cell_ptrs, function_captures)?;
             if no.ty != no_type { return Err("Tipo inesperado en la rama falsa".into()); }
             builder.ins().jump(merge_block, &[BlockArg::Value(no.value)]);
 
@@ -445,6 +448,7 @@ pub fn emit_function_object(
     let mut signatures = HashMap::new();
     for function in &program.functions {
         let mut signature = module.make_signature();
+        signature.params.push(AbiParam::new(pointer_type)); // hidden HlCraneliftContext*
         for _ in &function_captures[&function.id] { signature.params.push(AbiParam::new(pointer_type)); }
         for _ in &function.params { signature.params.push(AbiParam::new(types::F64)); }
         signature.returns.push(AbiParam::new(types::F64));
@@ -474,9 +478,10 @@ pub fn emit_function_object(
                 .collect();
             let activation = &memory.function_activations[&function.id];
             let parameters = builder.block_params(entry).to_vec();
+            let runtime_context = parameters[0];
             let mut values = Values::new();
             let mut cell_ptrs = HashMap::new();
-            let mut argument_index = 0usize;
+            let mut argument_index = 1usize;
             for captured in &function_captures[&function.id] {
                 cell_ptrs.insert(*captured, parameters[argument_index]);
                 argument_index += 1;
@@ -512,7 +517,7 @@ pub fn emit_function_object(
                     let mut loops: Vec<LoopBlocks> = Vec::new();
                     let mut lower_expr = |builder: &mut FunctionBuilder<'_>, expression: &Expression, values: &Values| {
                         lower_expression_with_calls(
-                            builder, expression, values, &bindings, &returns, &local_function_refs,
+                            builder, runtime_context, expression, values, &bindings, &returns, &local_function_refs,
                             &arities, &cell_ptrs, &function_captures
                         )
                     };
@@ -605,8 +610,8 @@ mod tests {
         assert!(!handle.is_null(), "dlopen failed for Cranelift function object");
         let address = unsafe { dlsym(handle, symbol.as_ptr()) };
         assert!(!address.is_null(), "missing exported function symbol");
-        let function: extern "C" fn(f64) -> f64 = unsafe { std::mem::transmute(address) };
-        let result = function(argument);
+        let function: extern "C" fn(*mut c_void, f64) -> f64 = unsafe { std::mem::transmute(address) };
+        let result = function(core::ptr::null_mut(), argument);
         unsafe { dlclose(handle); }
         let _ = std::fs::remove_file(shared);
         let _ = std::fs::remove_file(object);

@@ -1,6 +1,6 @@
 # Cranelift runtime ABI
 
-Status: **Number/Bool, UTF-8 String, value-copy Array and ordered Map helpers, plus an opaque execution context with step-budget and heap-budget diagnostics, are implemented in a standalone Rust shared library; a generated Cranelift object calls both scalar arithmetic and context step-budget helpers in Linux x86_64 CI.**
+Status: **Number/Bool, UTF-8 String, value-copy Array and ordered Map helpers, plus an opaque execution context with step-budget and heap-budget diagnostics, are implemented in a standalone Rust shared library; a generated Cranelift object calls scalar arithmetic and context step-budget helpers in Linux x86_64 CI; the test suite now also emits an object that calls the array-length helper, with CI validation pending for the current PR head.**
 
 The C backend remains the product backend. The Cranelift object emitters remain isolated from `hl run` and `hl build`.
 
@@ -45,7 +45,7 @@ Contract:
 - Rust compile-time assertions and tests pin value/map-entry layout, scalar semantics, nested aggregate copy behavior, malformed values and failure atomicity.
 - C static assertions independently pin the value and map-entry layouts. CI builds the cdylib, links a C caller against it and executes the smoke test.
 
-This ABI covers Number/Bool, context lifecycle/diagnostics, immutable UTF-8 strings, value-copy arrays and ordered maps. GC roots, closures, function values and full language-level aggregate integration remain undefined. The generated Cranelift object calls the Number add helper and the context step-budget helper; the C client exercises context diagnostics.
+This ABI covers Number/Bool, context lifecycle/diagnostics, immutable UTF-8 strings, value-copy arrays and ordered maps. GC roots, closures, function values and full language-level aggregate integration remain undefined. The generated Cranelift object calls the Number add helper and the context step-budget helper. An additional generated-object test now calls `hl_cranelift_array_len` against a context-owned array; its first CI result is pending. The C client exercises context diagnostics.
 
 ## Helper manifest and remaining proposals
 
@@ -77,7 +77,7 @@ The manifest deliberately leaves undecided:
 - [x] Validate the generated-object call to the context step helper in Linux x86_64 CI (run #1724, HEAD `e47343885e93d4054837ee388b3c683d2cec114c`).
 - [x] Add an opaque context, evaluation-step budget and bounded diagnostic transport.
 - [x] Add a context byte budget for string payloads and per-handle descriptors.
-- [ ] Propagate runtime context and diagnostics through general generated HackLang functions.
+- [ ] Validate generated-object calls to aggregate helpers in Linux x86_64 CI (array-length helper test added; awaiting green run).\n- [ ] Propagate runtime context and diagnostics through general generated HackLang functions.
 - [x] Add context-owned UTF-8 strings with byte-budget enforcement and C ABI tests.
 - [x] Add heterogeneous value-copy arrays with nested deep clone, indexed get/set, recursive equality and byte-budget enforcement.
 - [x] Add ordered maps with deep-copy semantics, recursive key equality, first-match lookup/update, insertion and byte-budget enforcement.

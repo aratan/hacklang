@@ -1750,15 +1750,19 @@ mod tests {
         let directory = std::env::temp_dir().join(format!("hacklang-cranelift-fs-{}-{id}", std::process::id()));
         std::fs::create_dir(&directory).unwrap();
         let path = directory.join("value.txt").to_string_lossy().into_owned();
+        let content = "Hola ñ — 世界";
+        fn make_string(context: *mut HlCraneliftContext, text: &str) -> HlCraneliftValue {
+            let bytes = text.as_bytes();
+            let mut value = HlCraneliftValue::boolean(false);
+            assert_eq!(hl_cranelift_string_new(context, bytes.as_ptr(), bytes.len(), &mut value), HL_RUNTIME_OK);
+            value
+        }
 
         let mut context = core::ptr::null_mut();
         assert_eq!(hl_cranelift_context_create(100, 32_768, &mut context), HL_RUNTIME_OK);
-        let path_bytes = path.as_bytes();
-        let content_bytes = "Hola ñ — 世界".as_bytes();
-        let mut path_value = HlCraneliftValue::boolean(false);
-        let mut content_value = HlCraneliftValue::boolean(false);
-        assert_eq!(hl_cranelift_string_new(context, path_bytes.as_ptr(), path_bytes.len(), &mut path_value), HL_RUNTIME_OK);
-        assert_eq!(hl_cranelift_string_new(context, content_bytes.as_ptr(), content_bytes.len(), &mut content_value), HL_RUNTIME_OK);
+        let path_value = make_string(context, &path);
+        let content_value = make_string(context, content);
+        let content_bytes = content.as_bytes();
 
         let mut write_result = HlCraneliftValue::boolean(false);
         assert_eq!(fs_write_with_permission(unsafe { &mut *context }, &path_value, &content_value, &mut write_result, true), HL_RUNTIME_OK);
@@ -1774,15 +1778,18 @@ mod tests {
 
         let mut denied_context = core::ptr::null_mut();
         assert_eq!(hl_cranelift_context_create(100, 8192, &mut denied_context), HL_RUNTIME_OK);
+        let denied_path = make_string(denied_context, &path);
         let mut untouched = HlCraneliftValue::number(99.0);
-        assert_eq!(fs_read_with_permission(unsafe { &mut *denied_context }, &path_value, &mut untouched, false), HL_RUNTIME_PERMISSION_DENIED);
+        assert_eq!(fs_read_with_permission(unsafe { &mut *denied_context }, &denied_path, &mut untouched, false), HL_RUNTIME_PERMISSION_DENIED);
         assert_eq!(untouched, HlCraneliftValue::number(99.0));
         assert_eq!(hl_cranelift_context_destroy(denied_context), HL_RUNTIME_OK);
 
         let mut overwrite_context = core::ptr::null_mut();
         assert_eq!(hl_cranelift_context_create(100, 8192, &mut overwrite_context), HL_RUNTIME_OK);
+        let overwrite_path = make_string(overwrite_context, &path);
+        let overwrite_content = make_string(overwrite_context, content);
         let mut untouched_write = HlCraneliftValue::boolean(false);
-        assert_eq!(fs_write_with_permission(unsafe { &mut *overwrite_context }, &path_value, &content_value, &mut untouched_write, true), HL_RUNTIME_IO_ERROR);
+        assert_eq!(fs_write_with_permission(unsafe { &mut *overwrite_context }, &overwrite_path, &overwrite_content, &mut untouched_write, true), HL_RUNTIME_IO_ERROR);
         assert_eq!(untouched_write, HlCraneliftValue::boolean(false));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "Hola ñ — 世界");
         assert_eq!(hl_cranelift_context_destroy(overwrite_context), HL_RUNTIME_OK);

@@ -1743,6 +1743,53 @@ mod tests {
     }
 
     #[test]
+    fn filesystem_runtime_reuses_shared_permission_and_exclusive_write_contract() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!("hacklang-cranelift-fs-{}-{id}", std::process::id()));
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join("value.txt").to_string_lossy().into_owned();
+
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(100, 32_768, &mut context), HL_RUNTIME_OK);
+        let path_bytes = path.as_bytes();
+        let content_bytes = "Hola ñ — 世界".as_bytes();
+        let mut path_value = HlCraneliftValue::boolean(false);
+        let mut content_value = HlCraneliftValue::boolean(false);
+        assert_eq!(hl_cranelift_string_new(context, path_bytes.as_ptr(), path_bytes.len(), &mut path_value), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_string_new(context, content_bytes.as_ptr(), content_bytes.len(), &mut content_value), HL_RUNTIME_OK);
+
+        let mut write_result = HlCraneliftValue::boolean(false);
+        assert_eq!(fs_write_with_permission(unsafe { &mut *context }, &path_value, &content_value, &mut write_result, true), HL_RUNTIME_OK);
+        assert_eq!(write_result, HlCraneliftValue::boolean(true));
+
+        let mut read_result = HlCraneliftValue::boolean(false);
+        assert_eq!(fs_read_with_permission(unsafe { &mut *context }, &path_value, &mut read_result, true), HL_RUNTIME_OK);
+        let mut output = [0u8; 64];
+        let mut length = 0usize;
+        assert_eq!(hl_cranelift_string_copy(context, &read_result, output.as_mut_ptr(), output.len(), &mut length), HL_RUNTIME_OK);
+        assert_eq!(&output[..length], content_bytes);
+        assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
+
+        let mut denied_context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(100, 8192, &mut denied_context), HL_RUNTIME_OK);
+        let mut untouched = HlCraneliftValue::number(99.0);
+        assert_eq!(fs_read_with_permission(unsafe { &mut *denied_context }, &path_value, &mut untouched, false), HL_RUNTIME_PERMISSION_DENIED);
+        assert_eq!(untouched, HlCraneliftValue::number(99.0));
+        assert_eq!(hl_cranelift_context_destroy(denied_context), HL_RUNTIME_OK);
+
+        let mut overwrite_context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(100, 8192, &mut overwrite_context), HL_RUNTIME_OK);
+        let mut untouched_write = HlCraneliftValue::boolean(false);
+        assert_eq!(fs_write_with_permission(unsafe { &mut *overwrite_context }, &path_value, &content_value, &mut untouched_write, true), HL_RUNTIME_IO_ERROR);
+        assert_eq!(untouched_write, HlCraneliftValue::boolean(false));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "Hola ñ — 世界");
+        assert_eq!(hl_cranelift_context_destroy(overwrite_context), HL_RUNTIME_OK);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn io_read_line_runtime_uses_shared_contract_and_preserves_output_on_eof() {
         use std::io::Cursor;
         let mut context = core::ptr::null_mut();

@@ -907,9 +907,6 @@ fn infer_return_types(
         if !changed { break; }
     }
     for function in &program.functions {
-        if returns.get(&function.id).is_some_and(|ty| matches!(ty, ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String | ValueType::MapNumber | ValueType::MapBool | ValueType::MapString)) {
-            return Err(format!("FunctionId {} no puede devolver agregados todavía; arrays y strings locales sí están soportados", function.id.0));
-        }
         if !returns.contains_key(&function.id) {
             return Err(format!("No se pudo inferir el tipo de retorno de FunctionId {}", function.id.0));
         }
@@ -1262,6 +1259,9 @@ pub fn emit_function_object(
     for function in &program.functions {
         let mut signature = module.make_signature();
         signature.params.push(AbiParam::new(pointer_type)); // hidden HlCraneliftContext*
+        if matches!(returns[&function.id], ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String | ValueType::MapNumber | ValueType::MapBool | ValueType::MapString) {
+            signature.params.push(AbiParam::new(pointer_type)); // hidden HlCraneliftValue* aggregate return slot
+        }
         for _ in &function_captures[&function.id] { signature.params.push(AbiParam::new(pointer_type)); }
         for _ in &function.params { signature.params.push(AbiParam::new(types::F64)); }
         signature.returns.push(AbiParam::new(types::F64));
@@ -1308,6 +1308,9 @@ pub fn emit_function_object(
             let activation = &memory.function_activations[&function.id];
             let parameters = builder.block_params(entry).to_vec();
             let runtime_context = parameters[0];
+            let function_return_type = returns[&function.id];
+            let aggregate_return = matches!(function_return_type, ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String | ValueType::MapNumber | ValueType::MapBool | ValueType::MapString);
+            let return_output_pointer = aggregate_return.then_some(parameters[1]);
             let mut values = Values::new();
             let mut cell_ptrs = HashMap::new();
             // Materialize the frame slots assigned by FunctionActivationPlan.
@@ -1325,7 +1328,7 @@ pub fn emit_function_object(
                 };
                 planned_frame_pointers.insert(*binding, pointer);
             }
-            let mut argument_index = 1usize;
+            let mut argument_index = if aggregate_return { 2usize } else { 1usize };
             for captured in &function_captures[&function.id] {
                 cell_ptrs.insert(*captured, parameters[argument_index]);
                 argument_index += 1;

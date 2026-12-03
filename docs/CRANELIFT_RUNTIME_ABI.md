@@ -86,7 +86,7 @@ The manifest deliberately leaves undecided:
 - [x] Differentially compare the currently supported function-local array, UTF-8 string and map operations against `evaluador::Evaluator`, including array/map copy mutation and duplicate-key first-match behavior (runtime integration step passed in push #2008 and pull_request #2009).
 - [x] Execute functions returning arrays, maps and strings through the hidden caller-owned out-slot and consume their returned handles in the caller (runtime integration step passed in push CI #2042; full workflow still running).
 - [x] Execute generated array/map `IndexAssign` against the standalone runtime, proving value-copy isolation and first-match map updates, with interpreter differential results (runtime integration step passed in push #2008 and pull_request #2009).
-- [ ] Keep explicit runtime export checks for `string_new`, `string_len` and `string_index` in CI (follow-up workflow validation pending).
+- [x] Keep explicit runtime export checks for `string_new`, `string_len` and `string_index` in CI (`.github/workflows/rust.yml`; verified on push CI #2046 and pull_request CI #2047 at HEAD `56cc80b8a4366d8d071dc15b8973c3f3dd83295a`).
 - [x] Add context-owned UTF-8 strings with byte-budget enforcement and C ABI tests.
 - [x] Add heterogeneous value-copy arrays with nested deep clone, indexed get/set, recursive equality and byte-budget enforcement.
 - [x] Add ordered maps with deep-copy semantics, recursive key equality, first-match lookup/update, insertion and byte-budget enforcement.

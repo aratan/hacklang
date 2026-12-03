@@ -70,8 +70,8 @@ pub(crate) fn lower_statements_with(
                     let ty = match values[binding].ty {
                         ValueType::Number => types::F64,
                         ValueType::Bool => types::I8,
-                        ValueType::ArrayNumber | ValueType::ArrayBool => types::I64,
-                        ValueType::ArrayNumber | ValueType::ArrayBool => types::I64,
+                        ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String => types::I64,
+                        ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String => types::I64,
                     };
                     (*binding, builder.append_block_param(merge_block, ty))
                 }).collect();
@@ -120,7 +120,7 @@ pub(crate) fn lower_statements_with(
                     let ty = match values[binding].ty {
                         ValueType::Number => types::F64,
                         ValueType::Bool => types::I8,
-                        ValueType::ArrayNumber | ValueType::ArrayBool => types::I64,
+                        ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String => types::I64,
                     };
                     (*binding, builder.append_block_param(header, ty))
                 }).collect();
@@ -128,7 +128,7 @@ pub(crate) fn lower_statements_with(
                     let ty = match values[binding].ty {
                         ValueType::Number => types::F64,
                         ValueType::Bool => types::I8,
-                        ValueType::ArrayNumber | ValueType::ArrayBool => types::I64,
+                        ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String => types::I64,
                     };
                     (*binding, builder.append_block_param(exit, ty))
                 }).collect();
@@ -186,7 +186,7 @@ pub(crate) fn lower_statements_with(
                 let value = lower_expr(builder, expression, values)?;
                 let result = match value.ty {
                     ValueType::Number => value.value,
-                    ValueType::ArrayNumber | ValueType::ArrayBool => return Err("No se pueden devolver arrays desde funciones Cranelift todavía".into()),
+                    ValueType::ArrayNumber | ValueType::ArrayBool | ValueType::String => return Err("No se pueden devolver agregados desde funciones Cranelift todavía".into()),
                     ValueType::Bool => {
                         let condition = builder.ins().icmp_imm_u(IntCC::NotEqual, value.value, 0);
                         let yes = builder.ins().f64const(1.0);

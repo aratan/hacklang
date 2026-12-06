@@ -62,6 +62,36 @@ fn assert_cranelift_matches_interpreter(name: &str, source_text: &str) {
         "{name}: interpreter/Cranelift output differs; Cranelift stderr: {}",
         String::from_utf8_lossy(&cranelift.stderr)
     );
+
+    let native_executable = directory.join("native-backend");
+    let build = Command::new(env!("CARGO_BIN_EXE_hl"))
+        .arg("build")
+        .arg(&source)
+        .arg("-o")
+        .arg(&native_executable)
+        .current_dir(&directory)
+        .output()
+        .expect("build C-backend differential fixture");
+    assert!(
+        build.status.success(),
+        "{name}: C backend build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let native = Command::new(&native_executable)
+        .current_dir(&directory)
+        .output()
+        .expect("run C-backend differential fixture");
+    assert!(
+        native.status.success(),
+        "{name}: C backend failed: {}",
+        String::from_utf8_lossy(&native.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(native.stdout).expect("C backend stdout must be UTF-8"),
+        expected,
+        "{name}: interpreter/C backend output differs"
+    );
+
     fs::remove_dir_all(directory).expect("remove isolated test directory");
 }
 

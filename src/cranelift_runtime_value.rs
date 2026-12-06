@@ -312,7 +312,20 @@ pub extern "C" fn hl_cranelift_context_record_error(
     if error_code == HL_RUNTIME_OK { return HL_RUNTIME_OK; }
     let context = unsafe { &mut *context };
     if context.error_code == HL_RUNTIME_OK {
-        context.set_error(error_code, b"runtime helper failed in generated function");
+        let message: &[u8] = match error_code {
+            HL_RUNTIME_DIVISION_BY_ZERO => b"Division by zero",
+            HL_RUNTIME_INVALID_INDEX => "El índice debe ser un entero no negativo".as_bytes(),
+            HL_RUNTIME_OUT_OF_BOUNDS => "Índice fuera de rango".as_bytes(),
+            HL_RUNTIME_KEY_NOT_FOUND => "Clave no encontrada en mapa".as_bytes(),
+            HL_RUNTIME_INVALID_UTF8 => "La entrada no es UTF-8 válida".as_bytes(),
+            HL_RUNTIME_END_OF_INPUT => "io_read_line(): fin de entrada (EOF)".as_bytes(),
+            HL_RUNTIME_PERMISSION_DENIED => "Acceso al filesystem denegado".as_bytes(),
+            HL_RUNTIME_INVALID_PATH => "Ruta de filesystem no válida".as_bytes(),
+            HL_RUNTIME_RESOURCE_LIMIT => "Límite de recursos del runtime excedido".as_bytes(),
+            HL_RUNTIME_IO_ERROR => "Error de entrada/salida del runtime".as_bytes(),
+            _ => b"runtime helper failed in generated function",
+        };
+        context.set_error(error_code, message);
     }
     context.error_code
 }

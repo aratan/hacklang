@@ -73,11 +73,10 @@ let index = 0;
 let total = 0;
 while (index < 8) (
     index = index + 1;
-    if (index < 4) (continue;)
-    if (index > 6) (break;)
+    if (false) (continue;) else (break;)
     total = total + index;
 )
-if (total > 10) (
+if (true) (
     print total;
 ) else (
     print 0;

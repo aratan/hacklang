@@ -82,17 +82,17 @@ The manifest deliberately leaves undecided:
 - [x] Add a sticky context-error recorder so generated functions can report helper failures without changing the current scalar return ABI.
 - [x] Execute generated functions using local Number/Bool arrays against the standalone runtime: creation, copy assignment, length, computed indexing, Bool conditions, direct-call context forwarding, independent repeated activations and sticky out-of-bounds diagnostics (push #1938 and pull_request #1939 passed at HEAD `acb363e`).
 - [x] Execute generated functions using local UTF-8 strings against the standalone runtime: creation, immutable binding copies, Unicode-scalar length/indexing and context forwarding (push #1955 and pull_request #1956 passed at HEAD `b7d0ddb`).
-- [x] Execute generated functions using local maps against the standalone runtime: Number/Bool/String values, string keys, value-copy assignment, duplicate-key first-match lookup, length, direct-call context forwarding and sticky missing-key diagnostics (pull_request #1983 passed; push #1982 final checks pending).
+- [x] Execute generated functions using local maps against the standalone runtime: Number/Bool/String values, string keys, value-copy assignment, duplicate-key first-match lookup, length, direct-call context forwarding and sticky missing-key diagnostics (push #1982 and pull_request #1983 passed).
 - [x] Differentially compare the currently supported function-local array, UTF-8 string and map operations against `evaluador::Evaluator`, including array/map copy mutation and duplicate-key first-match behavior (runtime integration step passed in push #2008 and pull_request #2009).
-- [x] Execute functions returning arrays, maps and strings through the hidden caller-owned out-slot and consume their returned handles in the caller (runtime integration step passed in push CI #2042; full workflow still running).
+- [x] Execute functions returning arrays, maps and strings through the hidden caller-owned out-slot and consume their returned handles in the caller (runtime integration step passed in push CI #2042; later full module-entrypoint CI also passed at HEAD `3483117efb8e293bd285de35e4dd02c97ccdea14`).
 - [x] Execute direct function calls with array, map and string parameters, verifying module-call-site type inference, 16-byte value transport, activation-slot materialization, array/map value-copy isolation and UTF-8 string indexing (integration and interpreter differential tests passed in CI run #47670301267 at HEAD `3483117efb8e293bd285de35e4dd02c97ccdea14`).
 - [x] Execute generated array/map `IndexAssign` against the standalone runtime, proving value-copy isolation and first-match map updates, with interpreter differential results (runtime integration step passed in push #2008 and pull_request #2009).
 - [x] Keep explicit runtime export checks for `string_new`, `string_len` and `string_index` in CI (`.github/workflows/rust.yml`; verified on push CI #2046 and pull_request CI #2047 at HEAD `56cc80b8a4366d8d071dc15b8973c3f3dd83295a`).
 - [x] Add context-owned UTF-8 strings with byte-budget enforcement and C ABI tests.
 - [x] Add heterogeneous value-copy arrays with nested deep clone, indexed get/set, recursive equality and byte-budget enforcement.
 - [x] Add ordered maps with deep-copy semantics, recursive key equality, first-match lookup/update, insertion and byte-budget enforcement.
-- [ ] Add differential tests against interpreter map behavior, including duplicate keys and nested aggregates.
-- [ ] Add allocation/root stress tests before implementing escaping closures.
+- [x] Add program-level differential tests for duplicate map keys and every currently supported array/map key/value family; nested aggregate literals outside the supported subset are explicitly rejected and tested.
+- [x] Add repeated array/map allocation stress, heap-budget exhaustion, atomic rollback, clone-depth and output-size/recursion-limit tests; retain the helper-manifest root-effect assertions before any escaping-closure work.
 - [ ] Define the standalone runtime ABI for escaping closures and managed function values; retain the existing non-escaping closure lowering in `src/cranelift_functions.rs`.
 
 Do not change memory planning, ownership or escape analysis as part of this phase. Do not connect this runtime to the normal `hl run` path or make it the default for `hl build` until generated code, linking, error paths and semantic parity are validated. The opt-in `hl cranelift-run` command is an experimental Linux x86_64 runner only: it executes native code in the `hl` host process and does not produce a standalone executable per source program.
@@ -149,6 +149,23 @@ The command currently targets Linux x86_64. It executes native machine code, inc
 This is coverage of the current HIR variants with explicit type/escape restrictions, **not** a claim that every source-language value combination is supported. Unsupported combinations fail during lowering with a diagnostic. In particular, heterogeneous/nested array literals, array-of-string values, dynamic/escaping closures and non-finite numeric literals remain out of scope for this backend increment.
 
 The matrix is backed by the focused unit tests in `cranelift_control.rs`, `cranelift_typed.rs`, `cranelift_aggregates.rs`, `cranelift_functions.rs` and `cranelift_runtime_value.rs`, plus the runtime-linked module-entrypoint CI test. Cranelift remains opt-in/experimental; `hl build` still uses the C backend.
+
+## Program-level HIR coverage and validation (2026-12-06)
+
+The module-entrypoint differential suite now exercises each supported HIR family with real .hl programs. The shared successful-program helper compares output from the interpreter, hl cranelift-run and the C backend:
+
+- module_control_flow_matches_interpreter: module Let/Assign, If, While, Break, Continue and block sequencing.
+- module_direct_calls_and_early_returns_match_interpreter: direct calls, function parameters, Return and early-return control flow.
+- module_scalar_string_and_closure_expressions_match_interpreter: arithmetic, numeric comparisons, Bool ternary, recursion, immediate-parent closure capture, string Length and Unicode-scalar Index.
+- module_aggregate_copy_and_index_mutation_match_interpreter: Number/Bool arrays; Number/Bool/String map keys and values; duplicate keys; Length, Index, Assign and IndexAssign.
+- aggregate_function_parameters_match_interpreter: Number arrays/maps, Bool arrays, String values and Map(String) parameters, including value-copy isolation.
+- Builtin integration tests cover io_read_line, fs_read and fs_write; differential error tests cover EOF, invalid UTF-8, oversized input, missing filesystem paths, array invalid/out-of-range indices and missing map keys.
+
+Runtime budget coverage includes evaluation-step exhaustion, repeated array/map allocation until the configured heap budget is exhausted, failure-atomic rollback, deep-clone recursion limits, output-byte limits and recursive output-formatting limits. Runtime helper tests also verify that generated-code failures preserve actionable diagnostics and that the first failure remains sticky.
+
+Unsupported shapes are not silently lowered: heterogeneous arrays/maps, nested aggregate literals and escaping/dynamic closure values remain explicit lowering errors. rejects_unsupported_aggregate_literal_shapes_without_partial_objects verifies representative rejections and confirms that no partial object is left behind. Runtime ABI deep-clone support for nested arrays/maps remains covered separately; it does not imply that nested aggregate source literals are accepted by the current HIR lowering.
+
+The complete CI workflows for both push run #47678547777 and pull_request run #47678551061 passed at HEAD b6012d3f5668db6ea1aca00625f2ec360834b5f9, including unit/integration tests, standalone runtime, C ABI, examples, interpreter/C-backend comparison, release CLI, cargo install, and the Cranelift job with GCC/Clang removed. Cranelift remains opt-in; this validation does not make it the default backend or produce a standalone executable per .hl program.
 
 ## Builtin ABI (implemented; experimental lowering)
 

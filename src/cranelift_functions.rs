@@ -1102,6 +1102,20 @@ fn infer_function_parameter_types(
         let mut constraints: HashMap<_, _> = program.functions.iter()
             .map(|function| (function.id, vec![None; function.params.len()]))
             .collect();
+
+        // Calls from module-level statements are part of the same static call
+        // graph as calls inside functions. Include them when inferring aggregate
+        // parameter types; otherwise a function called only by hl_entry falls
+        // back to Number and its local indexing is rejected during lowering.
+        let mut module_values = HashMap::new();
+        record_statement_parameter_constraints(
+            &program.statements,
+            &mut module_values,
+            bindings,
+            returns,
+            &mut constraints,
+        )?;
+
         for function in &program.functions {
             let mut values = HashMap::new();
             for (index, parameter) in function.params.iter().enumerate() {

@@ -364,7 +364,7 @@ fn aggregate_runtime_errors_keep_interpreter_error_classes() {
         ),
         (
             "array_index_invalid",
-            "let values = [1, 2]; print values[-1];",
+            "let values = [1, 2]; print values[0 - 1];",
             "entero no negativo",
         ),
     ] {

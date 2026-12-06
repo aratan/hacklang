@@ -362,6 +362,11 @@ fn aggregate_runtime_errors_keep_interpreter_error_classes() {
             "let values = @(\"known\": 1); print values[\"missing\"];",
             "Clave no encontrada",
         ),
+        (
+            "array_index_invalid",
+            "let values = [1, 2]; print values[-1];",
+            "entero no negativo",
+        ),
     ] {
         let (directory, source) = fixture(name, source_text);
         let interpreter = run("run", &source);

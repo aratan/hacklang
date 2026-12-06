@@ -246,3 +246,38 @@ print second_char("aé🙂");
 "#,
     );
 }
+
+
+#[test]
+fn missing_filesystem_path_fails_consistently_with_interpreter() {
+    let (directory, source) = fixture(
+        "missing_filesystem_path",
+        "let contents = fs_read(\"missing.txt\"); print contents;",
+    );
+    let interpreter = Command::new(env!("CARGO_BIN_EXE_hl"))
+        .arg("run")
+        .arg(&source)
+        .current_dir(&directory)
+        .env("HACKLANG_ALLOW_FS", "1")
+        .output()
+        .expect("run interpreter missing-file fixture");
+    let cranelift = Command::new(env!("CARGO_BIN_EXE_hl"))
+        .arg("cranelift-run")
+        .arg(&source)
+        .current_dir(&directory)
+        .env("HACKLANG_ALLOW_FS", "1")
+        .output()
+        .expect("run Cranelift missing-file fixture");
+
+    assert!(!interpreter.status.success(), "interpreter unexpectedly read a missing file");
+    assert!(!cranelift.status.success(), "Cranelift unexpectedly read a missing file");
+
+    let interpreter_error = String::from_utf8_lossy(&interpreter.stderr);
+    let cranelift_error = String::from_utf8_lossy(&cranelift.stderr);
+    for error in [&*interpreter_error, &*cranelift_error] {
+        assert!(error.contains("no se pudo abrir"), "unexpected filesystem diagnostic: {error}");
+        assert!(error.contains("missing.txt"), "diagnostic omitted the failing path: {error}");
+    }
+
+    fs::remove_dir_all(directory).expect("remove missing-file fixture");
+}

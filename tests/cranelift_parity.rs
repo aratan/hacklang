@@ -311,8 +311,8 @@ fn stdin_eof_fails_consistently_with_interpreter() {
 fn stdin_invalid_utf8_and_oversized_lines_match_interpreter() {
     let (directory, source) = fixture("stdin_invalid_input_parity", "print io_read_line();");
 
-    let invalid_utf8 = run_with_stdin("run", &source, &directory, &[0xff, b'\\n']);
-    let invalid_utf8_native = run_with_stdin("cranelift-run", &source, &directory, &[0xff, b'\\n']);
+    let invalid_utf8 = run_with_stdin("run", &source, &directory, &[0xff, b'\n']);
+    let invalid_utf8_native = run_with_stdin("cranelift-run", &source, &directory, &[0xff, b'\n']);
     let invalid_utf8_diagnostic = "io_read_line(): la entrada no es UTF-8 válida";
     assert!(!invalid_utf8.status.success(), "interpreter unexpectedly accepted invalid UTF-8");
     assert!(!invalid_utf8_native.status.success(), "Cranelift unexpectedly accepted invalid UTF-8");
@@ -328,7 +328,7 @@ fn stdin_invalid_utf8_and_oversized_lines_match_interpreter() {
     );
 
     let mut oversized = vec![b'x'; 65_537];
-    oversized.push(b'\\n');
+    oversized.push(b'\n');
     let oversized_interpreter = run_with_stdin("run", &source, &directory, &oversized);
     let oversized_native = run_with_stdin("cranelift-run", &source, &directory, &oversized);
     let oversized_diagnostic = "io_read_line(): la línea supera el límite de 65536 bytes";

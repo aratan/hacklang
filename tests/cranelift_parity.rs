@@ -305,6 +305,40 @@ fn missing_filesystem_path_fails_consistently_with_interpreter() {
 
 
 #[test]
+fn aggregate_runtime_errors_keep_interpreter_error_classes() {
+    for (name, source_text, expected) in [
+        (
+            "array_index_out_of_bounds",
+            "let values = [1, 2]; print values[3];",
+            "fuera de rango",
+        ),
+        (
+            "map_key_missing",
+            "let values = @(\"known\": 1); print values[\"missing\"];",
+            "Clave no encontrada",
+        ),
+    ] {
+        let (directory, source) = fixture(name, source_text);
+        let interpreter = run("run", &source);
+        let cranelift = run("cranelift-run", &source);
+        assert!(!interpreter.status.success(), "{name}: interpreter unexpectedly succeeded");
+        assert!(!cranelift.status.success(), "{name}: Cranelift unexpectedly succeeded");
+
+        let interpreter_error = String::from_utf8_lossy(&interpreter.stderr);
+        let cranelift_error = String::from_utf8_lossy(&cranelift.stderr);
+        assert!(
+            interpreter_error.contains(expected),
+            "{name}: unexpected interpreter diagnostic: {interpreter_error}"
+        );
+        assert!(
+            cranelift_error.contains(expected),
+            "{name}: unexpected Cranelift diagnostic: {cranelift_error}"
+        );
+        fs::remove_dir_all(directory).expect("remove aggregate error fixture");
+    }
+}
+
+#[test]
 fn stdin_eof_fails_consistently_with_interpreter() {
     let (directory, source) = fixture("stdin_eof_parity", "print io_read_line();");
     let interpreter = run_with_stdin("run", &source, &directory, b"");

@@ -221,3 +221,28 @@ print contents;
 
     fs::remove_dir_all(directory).expect("remove isolated test directory");
 }
+
+#[test]
+fn aggregate_function_parameters_match_interpreter() {
+    assert_cranelift_matches_interpreter(
+        "aggregate_function_parameters",
+        r#"
+let mutate_array = |values| (
+    values[0] = 99;
+    return values[0];
+);
+let mutate_map = |values| (
+    values["x"] = 99;
+    return values["x"];
+);
+let original_array = [1, 2];
+let original_map = @("x": 1);
+print mutate_array(original_array);
+print original_array[0];
+print mutate_map(original_map);
+print original_map["x"];
+let second_char = |value| value[1];
+print second_char("aé🙂");
+"#,
+    );
+}

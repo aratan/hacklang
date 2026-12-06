@@ -1869,6 +1869,103 @@ mod tests {
     }
 
     #[test]
+    fn repeated_aggregate_allocations_stay_bounded_and_failure_atomic() {
+        const HEAP_BUDGET: u64 = 32 * 1024;
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(10_000, HEAP_BUDGET, &mut context), HL_RUNTIME_OK);
+
+        let key = HlCraneliftValue::number(7.0);
+        let value = HlCraneliftValue::boolean(true);
+        let entry = HlCraneliftMapEntry { key, value };
+        let array_items = [HlCraneliftValue::number(1.0), value, HlCraneliftValue::number(3.0)];
+        let mut successful_arrays = 0usize;
+        let mut successful_maps = 0usize;
+        let mut failed = false;
+
+        for _ in 0..1_000 {
+            let mut array = HlCraneliftValue::number(99.0);
+            let array_status = hl_cranelift_array_new(context, array_items.as_ptr(), array_items.len(), &mut array);
+            if array_status == HL_RUNTIME_RESOURCE_LIMIT {
+                assert_eq!(array, HlCraneliftValue::number(99.0));
+                failed = true;
+                break;
+            }
+            assert_eq!(array_status, HL_RUNTIME_OK);
+            successful_arrays += 1;
+            let mut length = 0usize;
+            assert_eq!(hl_cranelift_array_len(context, &array, &mut length), HL_RUNTIME_OK);
+            assert_eq!(length, array_items.len());
+
+            let mut map = HlCraneliftValue::number(88.0);
+            let map_status = hl_cranelift_map_new(context, &entry, 1, &mut map);
+            if map_status == HL_RUNTIME_RESOURCE_LIMIT {
+                assert_eq!(map, HlCraneliftValue::number(88.0));
+                failed = true;
+                break;
+            }
+            assert_eq!(map_status, HL_RUNTIME_OK);
+            successful_maps += 1;
+            let mut found = HlCraneliftValue::number(77.0);
+            assert_eq!(hl_cranelift_map_get(context, &map, &key, &mut found), HL_RUNTIME_OK);
+            assert_eq!(found, value);
+
+            let context_ref = unsafe { &*context };
+            assert!(context_ref.heap_bytes <= HEAP_BUDGET);
+            assert_eq!(context_ref.error_code, HL_RUNTIME_OK);
+        }
+
+        assert!(failed, "bounded heap budget was never exhausted");
+        assert!(successful_arrays > 0);
+        assert!(successful_maps > 0);
+        let context_ref = unsafe { &*context };
+        assert!(context_ref.heap_bytes <= HEAP_BUDGET);
+        assert_eq!(context_ref.error_code, HL_RUNTIME_RESOURCE_LIMIT);
+        let allocated_arrays = context_ref.arrays.len();
+        let allocated_maps = context_ref.maps.len();
+        assert_eq!(allocated_arrays, successful_arrays);
+        assert_eq!(allocated_maps, successful_maps);
+
+        let mut message = [0u8; 128];
+        let mut length = 0usize;
+        let mut error_code = HL_RUNTIME_OK;
+        assert_eq!(
+            hl_cranelift_context_last_error(context, message.as_mut_ptr(), message.len(), &mut length, &mut error_code),
+            HL_RUNTIME_OK
+        );
+        assert_eq!(error_code, HL_RUNTIME_RESOURCE_LIMIT);
+        assert_eq!(&message[..length], b"runtime aggregate heap budget exceeded");
+        assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
+    }
+
+    #[test]
+    fn nested_clone_depth_limit_rolls_back_partial_allocations() {
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(100, 1_000_000, &mut context), HL_RUNTIME_OK);
+
+        // Build a deep, valid handle chain directly in the private test context.
+        // This isolates the clone recursion guard from the cost of repeatedly
+        // deep-copying the chain through the public constructor.
+        let mut nested = HlCraneliftValue::number(1.0);
+        for _ in 0..=256 {
+            let handle = unsafe { &mut *context };
+            let index = handle.arrays.len() + 1;
+            handle.arrays.push(vec![nested]);
+            handle.heap_bytes += (size_of::<Vec<HlCraneliftValue>>() + size_of::<HlCraneliftValue>()) as u64;
+            nested = HlCraneliftValue { tag: HL_VALUE_ARRAY, flags: 0, payload: index as u64 };
+        }
+
+        let before_arrays = unsafe { (&*context).arrays.len() };
+        let before_heap = unsafe { (&*context).heap_bytes };
+        let mut output = HlCraneliftValue::boolean(true);
+        assert_eq!(hl_cranelift_array_clone(context, &nested, &mut output), HL_RUNTIME_RESOURCE_LIMIT);
+        assert_eq!(output, HlCraneliftValue::boolean(true));
+        let context_ref = unsafe { &*context };
+        assert_eq!(context_ref.arrays.len(), before_arrays);
+        assert_eq!(context_ref.heap_bytes, before_heap);
+        assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
+    }
+
+    #[test]
     fn null_pointers_are_reported_without_mutation() {
         let mut output = 55;
         assert_eq!(hl_cranelift_value_truthy(core::ptr::null(), &mut output), HL_RUNTIME_NULL_POINTER);

@@ -1455,6 +1455,39 @@ mod tests {
     }
 
     #[test]
+    fn generated_runtime_errors_keep_actionable_diagnostics_and_first_failure() {
+        let mut context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(10, 1024, &mut context), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_context_record_error(context, HL_RUNTIME_KEY_NOT_FOUND), HL_RUNTIME_KEY_NOT_FOUND);
+        assert_eq!(hl_cranelift_context_record_error(context, HL_RUNTIME_OUT_OF_BOUNDS), HL_RUNTIME_KEY_NOT_FOUND);
+
+        let mut message = [0u8; 128];
+        let mut length = 0usize;
+        let mut code = HL_RUNTIME_OK;
+        assert_eq!(
+            hl_cranelift_context_last_error(context, message.as_mut_ptr(), message.len(), &mut length, &mut code),
+            HL_RUNTIME_OK
+        );
+        assert_eq!(code, HL_RUNTIME_KEY_NOT_FOUND);
+        assert_eq!(&message[..length], "Clave no encontrada en mapa".as_bytes());
+        assert_eq!(hl_cranelift_context_destroy(context), HL_RUNTIME_OK);
+
+        let mut bounds_context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(10, 1024, &mut bounds_context), HL_RUNTIME_OK);
+        assert_eq!(hl_cranelift_context_record_error(bounds_context, HL_RUNTIME_OUT_OF_BOUNDS), HL_RUNTIME_OUT_OF_BOUNDS);
+        message.fill(0);
+        length = 0;
+        code = HL_RUNTIME_OK;
+        assert_eq!(
+            hl_cranelift_context_last_error(bounds_context, message.as_mut_ptr(), message.len(), &mut length, &mut code),
+            HL_RUNTIME_OK
+        );
+        assert_eq!(code, HL_RUNTIME_OUT_OF_BOUNDS);
+        assert_eq!(&message[..length], "Índice fuera de rango".as_bytes());
+        assert_eq!(hl_cranelift_context_destroy(bounds_context), HL_RUNTIME_OK);
+    }
+
+    #[test]
     fn context_error_buffer_failure_preserves_outputs() {
         let mut context = core::ptr::null_mut();
         assert_eq!(hl_cranelift_context_create(1, 1024, &mut context), HL_RUNTIME_OK);

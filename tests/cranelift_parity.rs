@@ -281,3 +281,27 @@ fn missing_filesystem_path_fails_consistently_with_interpreter() {
 
     fs::remove_dir_all(directory).expect("remove missing-file fixture");
 }
+
+
+#[test]
+fn stdin_eof_fails_consistently_with_interpreter() {
+    let (directory, source) = fixture("stdin_eof_parity", "print io_read_line();");
+    let interpreter = run_with_stdin("run", &source, &directory, b"");
+    let cranelift = run_with_stdin("cranelift-run", &source, &directory, b"");
+
+    assert!(!interpreter.status.success(), "interpreter unexpectedly accepted EOF");
+    assert!(!cranelift.status.success(), "Cranelift unexpectedly accepted EOF");
+
+    let interpreter_error = String::from_utf8_lossy(&interpreter.stderr);
+    let cranelift_error = String::from_utf8_lossy(&cranelift.stderr);
+    assert!(
+        interpreter_error.contains("io_read_line(): fin de entrada (EOF)"),
+        "unexpected interpreter EOF diagnostic: {interpreter_error}"
+    );
+    assert!(
+        cranelift_error.contains("io_read_line(): fin de entrada (EOF)"),
+        "unexpected Cranelift EOF diagnostic: {cranelift_error}"
+    );
+
+    fs::remove_dir_all(directory).expect("remove stdin EOF fixture");
+}

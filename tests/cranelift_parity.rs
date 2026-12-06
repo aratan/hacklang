@@ -104,6 +104,27 @@ print choose(0);
 }
 
 #[test]
+fn module_scalar_string_and_closure_expressions_match_interpreter() {
+    assert_cranelift_matches_interpreter(
+        "module_expression_coverage",
+        r#"
+let factorial = |n| n < 2 ? 1 : n * factorial(n - 1);
+let factory = |base| (
+    let add = |value| base + value;
+    return add(5);
+);
+print (2 + 3) * 4;
+print true ? 1 : 0;
+print factorial(5);
+print factory(10);
+let text = "aé🙂";
+print len(text);
+print text[1];
+"#,
+    );
+}
+
+#[test]
 fn module_aggregate_copy_and_index_mutation_match_interpreter() {
     assert_cranelift_matches_interpreter(
         "module_aggregate_copy",

@@ -2012,6 +2012,45 @@ mod tests {
     }
 
     #[test]
+    fn print_enforces_output_and_recursion_budgets_without_partial_output() {
+        let mut output_context = core::ptr::null_mut();
+        assert_eq!(
+            hl_cranelift_context_create(10, (HL_RUNTIME_MAX_OUTPUT_BYTES as u64) * 2, &mut output_context),
+            HL_RUNTIME_OK
+        );
+        let large_text = vec![b'x'; HL_RUNTIME_MAX_OUTPUT_BYTES];
+        let mut large_string = HlCraneliftValue::boolean(false);
+        assert_eq!(
+            hl_cranelift_string_new(
+                output_context,
+                large_text.as_ptr(),
+                large_text.len(),
+                &mut large_string
+            ),
+            HL_RUNTIME_OK
+        );
+        assert_eq!(hl_cranelift_print(output_context, &large_string), HL_RUNTIME_RESOURCE_LIMIT);
+        let output_context_ref = unsafe { &*output_context };
+        assert!(output_context_ref.output.is_empty());
+        assert_eq!(output_context_ref.error_code, HL_RUNTIME_RESOURCE_LIMIT);
+        assert_eq!(hl_cranelift_context_destroy(output_context), HL_RUNTIME_OK);
+
+        let mut nested_context = core::ptr::null_mut();
+        assert_eq!(hl_cranelift_context_create(10, 65_536, &mut nested_context), HL_RUNTIME_OK);
+        let mut nested = HlCraneliftValue::number(1.0);
+        for _ in 0..=256 {
+            let context = unsafe { &mut *nested_context };
+            let handle = context.arrays.len() + 1;
+            context.arrays.push(vec![nested]);
+            context.heap_bytes += (size_of::<Vec<HlCraneliftValue>>() + size_of::<HlCraneliftValue>()) as u64;
+            nested = HlCraneliftValue { tag: HL_VALUE_ARRAY, flags: 0, payload: handle as u64 };
+        }
+        assert_eq!(hl_cranelift_print(nested_context, &nested), HL_RUNTIME_RESOURCE_LIMIT);
+        assert!(unsafe { &*nested_context }.output.is_empty());
+        assert_eq!(hl_cranelift_context_destroy(nested_context), HL_RUNTIME_OK);
+    }
+
+    #[test]
     fn null_pointers_are_reported_without_mutation() {
         let mut output = 55;
         assert_eq!(hl_cranelift_value_truthy(core::ptr::null(), &mut output), HL_RUNTIME_NULL_POINTER);

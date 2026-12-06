@@ -168,6 +168,17 @@ print len(copied);
 let entries = @("x": 1, "x": 2);
 entries["x"] = 7;
 print entries["x"];
+let flags = [true, false];
+print flags[0];
+print flags[1];
+let numeric_keys = @(1: 10, 2: 20);
+print numeric_keys[2];
+let boolean_keys = @(true: 30, false: 40);
+print boolean_keys[true];
+let string_values = @("first": "uno", "second": "dos");
+print string_values["second"];
+let boolean_values = @("on": true, "off": false);
+print boolean_values["on"];
 "#,
     );
 }

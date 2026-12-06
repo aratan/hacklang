@@ -14,7 +14,7 @@ HackLang ya permite:
 - analizar sintaxis y emitir diagnósticos con `hl check`;
 - generar ejecutables nativos con `hl build`, usando HIR, generación de C y GCC o Clang;
 - ejecutar funciones, closures, recursión, arrays, mapas y control de flujo en el intérprete;
-- compilar y ejecutar un subconjunto nativo experimental con Cranelift, incluyendo funciones, llamadas, recursión y closures no escapables; el lowering de sentencias dentro de funciones se está ampliando para reutilizar el mismo control de flujo que el emisor de nivel superior.
+- ejecutar un subconjunto nativo experimental con Cranelift mediante `hl cranelift-run` en Linux x86-64: entrypoint de módulo, funciones, control de flujo, arrays/mapas/strings y los builtins `print`, `io_read_line`, `fs_read` y `fs_write`, con restricciones documentadas y pruebas diferenciales.
 
 **No es todavía una implementación completa de todas las características del lenguaje ni una distribución multiplataforma empaquetada.** La cobertura nativa es deliberadamente parcial y se amplía con pruebas.
 
@@ -23,6 +23,7 @@ HackLang ya permite:
 - Rust estable y Cargo para compilar HackLang desde el repositorio.
 - GCC o Clang para `hl build` (compilación nativa de programas HackLang).
 - `hl run` y `hl check` no necesitan invocar el compilador C.
+- `hl cranelift-run` es experimental y requiere Linux x86-64, `ld`/binutils y un entorno capaz de cargar objetos compartidos (`dlopen`). No invoca GCC/Clang, pero enlaza el objeto generado en tiempo de ejecución y no produce un ejecutable autónomo por programa.
 
 ## Compilar y usar
 
@@ -86,12 +87,13 @@ print sum
 
 ## Arquitectura
 
-El frontend es compartido: lexer → parser → AST. Desde el AST parten dos rutas:
+El frontend es compartido: lexer → parser → AST → HIR. Desde HIR parten tres rutas diferenciadas:
 
-- **Intérprete:** evaluación en Rust.
-- **Backend nativo:** lowering AST→HIR, generación de C, runtime C y compilación con GCC o Clang.
+- **Intérprete:** evaluación de referencia en Rust (`hl run`).
+- **Backend de producto actual:** generación C, runtime C y compilación con GCC o Clang (`hl build`).
+- **Backend experimental:** lowering Cranelift y runtime Rust con ABI C (`hl cranelift-run`).
 
-HIR resuelve ámbitos e identidades de bindings y sirve de entrada al generador C. No hay un segundo parser ni un AST alternativo. El backend C sigue siendo el backend de producto. Cranelift continúa aislado de `hl build`: ya dispone de lowering Number/Bool y funciones/closures limitadas, y ahora comparte la implementación de bloques, `if/else`, `while`, `break`, `continue` y `return` entre el emisor de control de flujo y el emisor de funciones. La ampliación de control de flujo en funciones y closures no escapables pasó la CI completa y la comparación intérprete/backend nativo en el HEAD de código `841a9624f88a050e8c8e2499089f69fb3290cff6`. Esto valida únicamente el subconjunto cubierto; no equivale a paridad completa ni a una ruta de compilación de producto.
+HIR resuelve ámbitos e identidades de bindings y se reutiliza en ambos backends. No hay un segundo parser ni un AST alternativo. Cranelift ya emite un entrypoint de módulo y reutiliza el lowering existente de funciones, control, agregados y builtins. Su subconjunto incluye `let`, asignación, `if/else`, `while`, `break`, `continue`, `return`, llamadas directas, arrays/mapas/strings con restricciones, `print`, `io_read_line`, `fs_read` y `fs_write`. La cobertura real y sus límites están en [CRANELIFT_RUNTIME_ABI.md](docs/CRANELIFT_RUNTIME_ABI.md). La CI también valida `hl cranelift-run` sin GCC/Clang. Esto no equivale a paridad completa ni a un ejecutable autónomo por programa: el runner usa `ld` y carga código nativo dentro del proceso anfitrión `hl`. `hl build` sigue usando C hasta superar los gates de cobertura diferencial y empaquetado nativo.
 
 El modelo de memoria/vida útil y el análisis de escapes están implementados y probados para el subconjunto nativo actual. El runtime C utiliza almacenamiento regional, frames y celdas estables para capturas; el tracing collector está especializado en ciclos del grafo de celdas/closures, no es un GC general para todos los objetos. Este trabajo no forma parte de los pendientes del MVP y no debe reabrirse sin una regresión reproducible.
 

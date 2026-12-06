@@ -120,3 +120,41 @@ print entries["x"];
 "#,
     );
 }
+
+
+#[test]
+fn denied_filesystem_access_fails_consistently_with_interpreter() {
+    let (directory, source) = fixture(
+        "denied_filesystem_access",
+        "let contents = fs_read(\\\"/tmp/hacklang-parity-denied.txt\\\");\\nprint contents;\\n",
+    );
+
+    let interpreter = Command::new(env!("CARGO_BIN_EXE_hl"))
+        .arg("run")
+        .arg(&source)
+        .env_remove("HACKLANG_ALLOW_FS")
+        .output()
+        .expect("run interpreter filesystem-denial fixture");
+    let cranelift = Command::new(env!("CARGO_BIN_EXE_hl"))
+        .arg("cranelift-run")
+        .arg(&source)
+        .env_remove("HACKLANG_ALLOW_FS")
+        .output()
+        .expect("run Cranelift filesystem-denial fixture");
+
+    assert!(!interpreter.status.success(), "interpreter unexpectedly allowed filesystem access");
+    assert!(!cranelift.status.success(), "Cranelift unexpectedly allowed filesystem access");
+
+    let interpreter_error = String::from_utf8_lossy(&interpreter.stderr);
+    let cranelift_error = String::from_utf8_lossy(&cranelift.stderr);
+    assert!(
+        interpreter_error.contains("filesystem deshabilitado"),
+        "unexpected interpreter diagnostic: {interpreter_error}"
+    );
+    assert!(
+        cranelift_error.contains("filesystem deshabilitado"),
+        "unexpected Cranelift diagnostic: {cranelift_error}"
+    );
+
+    fs::remove_dir_all(directory).expect("remove isolated test directory");
+}

@@ -132,7 +132,9 @@ fn run_with_stdin(command: &str, source: &PathBuf, directory: &PathBuf, input: &
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn HackLang with controlled stdin");
-    child.stdin.take().expect("stdin pipe").write_all(input).expect("write fixture stdin");
+    let mut stdin = child.stdin.take().expect("stdin pipe");
+    stdin.write_all(input).expect("write fixture stdin");
+    drop(stdin);
     child.wait_with_output().expect("wait for HackLang process")
 }
 

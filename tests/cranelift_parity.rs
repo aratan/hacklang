@@ -1,6 +1,7 @@
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_CASE: AtomicU64 = AtomicU64::new(0);
@@ -120,6 +121,65 @@ print entries["x"];
     );
 }
 
+
+fn run_with_stdin(command: &str, source: &PathBuf, directory: &PathBuf, input: &[u8]) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hl"))
+        .arg(command)
+        .arg(source)
+        .current_dir(directory)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn HackLang with controlled stdin");
+    child.stdin.take().expect("stdin pipe").write_all(input).expect("write fixture stdin");
+    child.wait_with_output().expect("wait for HackLang process")
+}
+
+fn run_with_fs_permission(command: &str, source: &PathBuf, directory: &PathBuf) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_hl"))
+        .arg(command)
+        .arg(source)
+        .current_dir(directory)
+        .env("HACKLANG_ALLOW_FS", "1")
+        .output()
+        .expect("run HackLang with explicit filesystem permission")
+}
+
+#[test]
+fn module_stdin_crlf_and_empty_line_match_interpreter() {
+    let (directory, source) = fixture(
+        "module_stdin_parity",
+        "print io_read_line(); print io_read_line();",
+    );
+    let input = "línea UTF-8\r\n\n".as_bytes();
+    let interpreter = run_with_stdin("run", &source, &directory, input);
+    let cranelift = run_with_stdin("cranelift-run", &source, &directory, input);
+    assert!(interpreter.status.success(), "interpreter stderr: {}", String::from_utf8_lossy(&interpreter.stderr));
+    assert!(cranelift.status.success(), "Cranelift stderr: {}", String::from_utf8_lossy(&cranelift.stderr));
+    let expected = interpreter_program_output(&interpreter);
+    assert_eq!(String::from_utf8_lossy(&cranelift.stdout), expected);
+    assert_eq!(expected, "línea UTF-8\n\n");
+    fs::remove_dir_all(directory).expect("remove stdin parity fixture");
+}
+
+#[test]
+fn module_filesystem_write_read_match_interpreter() {
+    let source_text = "let ok = fs_write(\"data.txt\", \"contenido UTF-8 ñ\"); print fs_read(\"data.txt\");";
+    let (interpreter_dir, interpreter_source) = fixture("module_fs_parity_interpreter", source_text);
+    let (cranelift_dir, cranelift_source) = fixture("module_fs_parity_cranelift", source_text);
+    let interpreter = run_with_fs_permission("run", &interpreter_source, &interpreter_dir);
+    let cranelift = run_with_fs_permission("cranelift-run", &cranelift_source, &cranelift_dir);
+    assert!(interpreter.status.success(), "interpreter stderr: {}", String::from_utf8_lossy(&interpreter.stderr));
+    assert!(cranelift.status.success(), "Cranelift stderr: {}", String::from_utf8_lossy(&cranelift.stderr));
+    let expected = interpreter_program_output(&interpreter);
+    assert_eq!(String::from_utf8_lossy(&cranelift.stdout), expected);
+    assert_eq!(expected, "contenido UTF-8 ñ\n");
+    assert_eq!(fs::read_to_string(interpreter_dir.join("data.txt")).unwrap(), "contenido UTF-8 ñ");
+    assert_eq!(fs::read_to_string(cranelift_dir.join("data.txt")).unwrap(), "contenido UTF-8 ñ");
+    fs::remove_dir_all(interpreter_dir).expect("remove interpreter filesystem fixture");
+    fs::remove_dir_all(cranelift_dir).expect("remove Cranelift filesystem fixture");
+}
 
 #[test]
 fn denied_filesystem_access_fails_consistently_with_interpreter() {

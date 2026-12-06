@@ -2358,6 +2358,46 @@ mod tests {
 
 
     #[test]
+    fn rejects_unsupported_aggregate_literal_shapes_without_partial_objects() {
+        let cases = [
+            (
+                "let values = [[1]]; print values;",
+                "literales homogéneos number/bool",
+            ),
+            (
+                "let values = [1, true]; print values;",
+                "deben ser homogéneos",
+            ),
+            (
+                "let values = @(\"nested\": [1]); print values;",
+                "literales homogéneos number/bool/string",
+            ),
+            (
+                "let values = @(\"number\": 1, \"boolean\": true); print values;",
+                "deben ser homogéneos",
+            ),
+        ];
+
+        for (index, (source, expected_error)) in cases.into_iter().enumerate() {
+            let mut lexer = Lexer::new(source.to_string());
+            let tokens = lexer.tokenize().unwrap();
+            let mut parser = Parser::new(tokens);
+            let ast = parser.parse_program().unwrap();
+            let program = hir::lower(&ast).unwrap();
+            let plan = memory::plan(&program);
+            let path = std::env::temp_dir().join(format!(
+                "hacklang-cranelift-unsupported-aggregate-{}-{index}.o",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_file(&path);
+            let error = emit_function_object(&program, &plan, &path)
+                .expect_err("unsupported aggregate shape must be rejected");
+            assert!(error.contains(expected_error), "unexpected diagnostic: {error}");
+            assert!(!path.exists(), "rejected program must not leave a partial object");
+        }
+    }
+
+    #[test]
     fn rejects_returning_a_closure_value() {
         let source = "let factory = |x| (let inner = |y| x + y; return inner;);";
         let mut lexer = Lexer::new(source.to_string());

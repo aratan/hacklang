@@ -36,6 +36,9 @@ jobs:
           test -f "$runtime"
           nm -D "$runtime" | grep -q ' T hl_cranelift_value_truthy'
           nm -D "$runtime" | grep -q ' T hl_cranelift_context_record_error'
+          nm -D "$runtime" | grep -q ' T hl_cranelift_io_read_line'
+          nm -D "$runtime" | grep -q ' T hl_cranelift_fs_read'
+          nm -D "$runtime" | grep -q ' T hl_cranelift_fs_write'
           nm -D "$runtime" | grep -q ' T hl_cranelift_number_add'
           nm -D "$runtime" | grep -q ' T hl_cranelift_array_new'
           nm -D "$runtime" | grep -q ' T hl_cranelift_array_len'
@@ -49,6 +52,7 @@ jobs:
           nm -D "$runtime" | grep -q ' T hl_cranelift_map_set'
           cargo test cranelift_runtime_link::tests::generated_cranelift_object_calls_standalone_runtime_and_returns_13 -- --ignored
           cargo test cranelift_runtime_link::tests::generated_function_executes_local_aggregates_and_propagates_runtime_errors -- --ignored
+          cargo test cranelift_functions::tests::module_entrypoint_calls_numeric_and_boolean_functions -- --ignored
       - name: Verify Cranelift scalar C ABI
         shell: bash
         run: |
@@ -293,3 +297,83 @@ jobs:
           "$hl" build "$source" -o "$temp_dir/installed-native" > /dev/null
           "$temp_dir/installed-native" > "$temp_dir/installed-native.out"
           diff -u "$temp_dir/installed-interpreter.out" "$temp_dir/installed-native.out"
+
+  cranelift-no-c:
+    name: Cranelift without GCC or Clang
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Select Rust's self-contained LLD and remove C compilers
+        shell: bash
+        run: |
+          set -euo pipefail
+          host="$(rustc -vV | sed -n 's/^host: //p')"
+          rust_lld="$(rustc --print sysroot)/lib/rustlib/$host/bin/rust-lld"
+          test -x "$rust_lld"
+          # Keep libc and libgcc development linker inputs marked manual before removing compilers.
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libc6-dev libgcc-15-dev
+          sudo apt-mark manual libc6-dev libgcc-15-dev
+          packages=()
+          for package in gcc g++ clang gcc-12 gcc-13 gcc-14 gcc-15 g++-12 g++-13 g++-14 g++-15 clang-14 clang-15 clang-16 clang-17 clang-18 clang-19 clang-20 clang-21 clang-22 clang-23; do
+            if dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null | grep -qx installed; then
+              packages+=("$package")
+            fi
+          done
+          if ((${#packages[@]})); then sudo apt-get purge -y "${packages[@]}"; fi
+          export PATH="$HOME/.cargo/bin:/usr/bin:/bin"
+          for compiler in cc gcc g++ c++ clang clang++; do
+            if command -v "$compiler" >/dev/null 2>&1 && test -x "$(command -v "$compiler")"; then
+              echo "C compiler still available: $compiler ($(command -v "$compiler"))" >&2
+              exit 1
+            fi
+          done
+          command -v ld
+          gcc_lib_dir="$(find /usr/lib/gcc/x86_64-linux-gnu -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          test -d "$gcc_lib_dir"
+          linker_driver="$RUNNER_TEMP/rust-lld-driver"
+          cat > "$linker_driver" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          args=()
+          for arg in "$@"; do
+            case "$arg" in
+              -Wl,*)
+                rest="${arg#-Wl,}"
+                IFS=',' read -r -a parts <<< "$rest"
+                args+=("${parts[@]}")
+                ;;
+              -m64) args+=("-m" "elf_x86_64") ;;
+              -pthread) args+=("-lpthread") ;;
+              -rdynamic) args+=("--export-dynamic") ;;
+              -fuse-ld=*) ;;
+              -B*) ;;
+              -nodefaultlibs) ;;
+              *) args+=("$arg") ;;
+            esac
+          done
+          crt_dir="/usr/lib/x86_64-linux-gnu"
+          gcc_crt_dir="$(find /usr/lib/gcc/x86_64-linux-gnu -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          shared=0
+          for arg in "${args[@]}"; do
+            if [[ "$arg" == "-shared" ]]; then shared=1; fi
+          done
+          if [[ "$shared" == "1" ]]; then
+            exec "$RUST_LLD" -flavor gnu "$crt_dir/crti.o" "$gcc_crt_dir/crtbeginS.o" "${args[@]}" "$gcc_crt_dir/crtendS.o" "$crt_dir/crtn.o"
+          else
+            exec "$RUST_LLD" -flavor gnu -dynamic-linker /lib64/ld-linux-x86-64.so.2 "$crt_dir/Scrt1.o" "$crt_dir/crti.o" "$gcc_crt_dir/crtbeginS.o" "${args[@]}" "$gcc_crt_dir/crtendS.o" "$crt_dir/crtn.o"
+          fi
+          EOF
+          chmod +x "$linker_driver"
+          echo "RUST_LLD=$rust_lld" >> "$GITHUB_ENV"
+          echo "RUSTFLAGS=-C linker-flavor=gcc -C linker=$linker_driver -C link-arg=-L/usr/lib/x86_64-linux-gnu -C link-arg=-L$gcc_lib_dir" >> "$GITHUB_ENV"
+          echo "HACKLANG_DIRECT_LINKER=1" >> "$GITHUB_ENV"
+          echo "PATH=$PATH" >> "$GITHUB_ENV"
+      - name: Build and test standalone runtime without C compiler
+        run: |
+          cargo test --manifest-path runtime/cranelift/Cargo.toml --target-dir target/cranelift-runtime
+          cargo build --manifest-path runtime/cranelift/Cargo.toml --release --target-dir target/cranelift-runtime
+      - name: Execute native Cranelift CLI builtins without C compiler
+        run: cargo test --test cranelift_cli

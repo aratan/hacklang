@@ -107,6 +107,48 @@ pub const HELPERS: &[RuntimeHelper] = &[
         phase: HelperPhase::ImplementedInRuntime,
     },
     RuntimeHelper {
+        symbol: "hl_cranelift_print",
+        signature: "i32(HlCraneliftContext *context, const HlCraneliftValue *value)",
+        effects: CONTEXT_ALLOCATING,
+        failure: FailureMode::StatusWithoutOutputMutation,
+        phase: HelperPhase::ImplementedInRuntime,
+    },
+    RuntimeHelper {
+        symbol: "hl_cranelift_io_read_line",
+        signature: "i32(HlCraneliftContext *context, HlCraneliftValue *out_value)",
+        effects: HEAP_ALLOCATING,
+        failure: FailureMode::StatusWithContextDiagnostic,
+        phase: HelperPhase::ImplementedInRuntime,
+    },
+    RuntimeHelper {
+        symbol: "hl_cranelift_fs_read",
+        signature: "i32(HlCraneliftContext *context, const HlCraneliftValue *path, HlCraneliftValue *out_value)",
+        effects: HEAP_ALLOCATING,
+        failure: FailureMode::StatusWithContextDiagnostic,
+        phase: HelperPhase::ImplementedInRuntime,
+    },
+    RuntimeHelper {
+        symbol: "hl_cranelift_fs_write",
+        signature: "i32(HlCraneliftContext *context, const HlCraneliftValue *path, const HlCraneliftValue *content, HlCraneliftValue *out_value)",
+        effects: CONTEXT_MUTATING,
+        failure: FailureMode::StatusWithContextDiagnostic,
+        phase: HelperPhase::ImplementedInRuntime,
+    },
+    RuntimeHelper {
+        symbol: "hl_cranelift_context_output_copy",
+        signature: "i32(const HlCraneliftContext *context, uint8_t *out_bytes, size_t capacity, size_t *out_length)",
+        effects: PURE,
+        failure: FailureMode::StatusWithoutOutputMutation,
+        phase: HelperPhase::ImplementedInRuntime,
+    },
+    RuntimeHelper {
+        symbol: "hl_cranelift_context_output_clear",
+        signature: "i32(HlCraneliftContext *context)",
+        effects: CONTEXT_MUTATING,
+        failure: FailureMode::StatusWithoutOutputMutation,
+        phase: HelperPhase::ImplementedInRuntime,
+    },
+    RuntimeHelper {
         symbol: "hl_cranelift_value_truthy",
         signature: "i32(const HlCraneliftValue *value, uint8_t *out_bool)",
         effects: PURE,
@@ -314,7 +356,11 @@ mod tests {
         }
         for entry in HELPERS.iter().filter(|entry| entry.effects.allocates && !entry.effects.may_collect) {
             assert_eq!(entry.effects.roots, RootEffect::None);
-            assert_eq!(entry.failure, FailureMode::StatusWithoutOutputMutation);
+            if matches!(entry.symbol, "hl_cranelift_io_read_line" | "hl_cranelift_fs_read") {
+                assert_eq!(entry.failure, FailureMode::StatusWithContextDiagnostic);
+            } else {
+                assert_eq!(entry.failure, FailureMode::StatusWithoutOutputMutation);
+            }
             assert_eq!(entry.phase, HelperPhase::ImplementedInRuntime);
         }
     }
@@ -325,7 +371,11 @@ mod tests {
             assert!(!entry.effects.allocates);
             assert!(!entry.effects.may_collect);
             assert_eq!(entry.effects.roots, RootEffect::None);
-            assert_eq!(entry.failure, FailureMode::StatusWithoutOutputMutation);
+            if entry.symbol == "hl_cranelift_fs_write" {
+                assert_eq!(entry.failure, FailureMode::StatusWithContextDiagnostic);
+            } else {
+                assert_eq!(entry.failure, FailureMode::StatusWithoutOutputMutation);
+            }
         }
     }
 

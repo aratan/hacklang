@@ -1,5 +1,21 @@
 # Cranelift backend: ABI and implementation contract
 
+## Estado consolidado — 2026-12-06
+
+Esta sección prevalece sobre las notas históricas de fases inferiores cuando describen estados anteriores.
+
+- **Intérprete:** `hl run` continúa siendo el motor de referencia.
+- **Backend de producto:** `hl build` continúa usando HIR → C → GCC/Clang. No se ha cambiado el backend predeterminado.
+- **Backend Cranelift experimental:** PR #71 añade un entrypoint de módulo `hl_entry`, reutiliza el lowering existente de funciones/control/agregados y el runtime standalone, e incorpora `print`, `io_read_line`, `fs_read` y `fs_write`.
+- **Runner:** `hl cranelift-run` genera código máquina Cranelift, enlaza un objeto temporal con `ld`, lo carga mediante `dlopen` y ejecuta el entrypoint dentro del proceso anfitrión `hl`. Está limitado a Linux x86_64 y **no** genera un ejecutable autónomo por cada archivo `.hl`.
+- **Sin GCC/Clang:** la CI dedicada elimina GCC/Clang y valida la construcción del host/runtime con `rust-lld`, además de ejecutar las pruebas del runner. Esto prueba independencia del compilador C para esa ruta experimental, no independencia del linker del sistema ni un producto autónomo.
+- **Cobertura:** el subconjunto soportado y sus restricciones están documentados en [CRANELIFT_RUNTIME_ABI.md](CRANELIFT_RUNTIME_ABI.md). Las pruebas diferenciales de programas completos se amplían en `tests/cranelift_parity.rs`.
+- **Gates abiertos:** [#74 cobertura HIR/paridad](https://github.com/aratan/hacklang/issues/74) y [#75 ejecutable nativo independiente](https://github.com/aratan/hacklang/issues/75). La biblioteca estándar de sistema se sigue en [#48](https://github.com/aratan/hacklang/issues/48).
+- **Reglas de reutilización:** no crear otro runtime, otro lowering de control/funciones, ni volver a implementar memoria, ownership, escape analysis o closures ya validados. Mantener el backend C hasta que los gates estén cerrados.
+
+PR #71 permanece abierta y en draft hasta cerrar la validación diferencial necesaria. No se debe anunciar paridad completa ni sustituir `hl build` basándose únicamente en que Cranelift emite y ejecuta objetos nativos.
+
+
 Status: **Phase A implementation present and CI-validated on PR #69 HEAD `841a9624f88a050e8c8e2499089f69fb3290cff6`; Cranelift remains experimental and does not replace the C backend**.
 
 This document distinguishes implemented behaviour from design requirements. It is not a promise of ABI compatibility. The supported production path remains `hl build` through HIR → C → GCC/Clang until the acceptance gates at the end of this document are met.

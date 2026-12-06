@@ -368,11 +368,11 @@ fn io_read_line_with_reader<R: std::io::BufRead>(
             HL_RUNTIME_END_OF_INPUT
         }
         Err(crate::stdlib_io::ReadLineError::TooLong) => {
-            context.set_error(HL_RUNTIME_RESOURCE_LIMIT, b"io_read_line(): la linea supera 65536 bytes");
+            context.set_error(HL_RUNTIME_RESOURCE_LIMIT, format!("io_read_line(): la línea supera el límite de {} bytes", crate::stdlib_io::MAX_INPUT_LINE_BYTES).as_bytes());
             HL_RUNTIME_RESOURCE_LIMIT
         }
         Err(crate::stdlib_io::ReadLineError::InvalidUtf8) => {
-            context.set_error(HL_RUNTIME_INVALID_UTF8, b"io_read_line(): la entrada no es UTF-8 valida");
+            context.set_error(HL_RUNTIME_INVALID_UTF8, "io_read_line(): la entrada no es UTF-8 válida".as_bytes());
             HL_RUNTIME_INVALID_UTF8
         }
         Err(crate::stdlib_io::ReadLineError::Io(_)) => {

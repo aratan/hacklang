@@ -305,6 +305,10 @@ print mutate_map(original_map);
 print original_map["x"];
 let second_char = |value| value[1];
 print second_char("aé🙂");
+let read_flag = |values| values[1];
+print read_flag([true, false]);
+let read_label = |values| values["name"];
+print read_label(@("name": "HackLang"));
 "#,
     );
 }

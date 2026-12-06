@@ -70,17 +70,17 @@ fn module_control_flow_matches_interpreter() {
         "module_control_flow",
         r#"
 let index = 0;
-let total = 0;
-while (index < 8) (
+let first = true;
+while (true) (
     index = index + 1;
-    if (false) (continue;) else (break;)
-    total = total + index;
+    if (first) (
+        first = false;
+        continue;
+    ) else (
+        break;
+    )
 )
-if (true) (
-    print total;
-) else (
-    print 0;
-)
+print index;
 "#,
     );
 }

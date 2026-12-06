@@ -126,7 +126,9 @@ print entries["x"];
 fn denied_filesystem_access_fails_consistently_with_interpreter() {
     let (directory, source) = fixture(
         "denied_filesystem_access",
-        "let contents = fs_read(\\\"/tmp/hacklang-parity-denied.txt\\\");\\nprint contents;\\n",
+        r#"let contents = fs_read("/tmp/hacklang-parity-denied.txt");
+print contents;
+"#,
     );
 
     let interpreter = Command::new(env!("CARGO_BIN_EXE_hl"))

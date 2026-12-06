@@ -73,8 +73,8 @@ let index = 0;
 let total = 0;
 while (index < 8) (
     index = index + 1;
-    if (index == 3) (continue;)
-    if (index == 7) (break;)
+    if (index < 4) (continue;)
+    if (index > 6) (break;)
     total = total + index;
 )
 if (total > 10) (

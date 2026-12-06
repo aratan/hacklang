@@ -77,7 +77,7 @@ The manifest deliberately leaves undecided:
 - [x] Validate the generated-object call to the context step helper in Linux x86_64 CI (run #1724, HEAD `e47343885e93d4054837ee388b3c683d2cec114c`).
 - [x] Add an opaque context, evaluation-step budget and bounded diagnostic transport.
 - [x] Add a context byte budget for string payloads and per-handle descriptors.
-- [ ] Validate execution of actual HIR-generated array/string length and literal-array indexing objects against the standalone runtime in Linux x86_64 CI (including out-of-bounds error propagation and output preservation; current HEAD CI pending).
+- [x] Validate execution of actual HIR-generated array/string length and literal-array indexing objects against the standalone runtime in Linux x86_64 CI (including out-of-bounds error propagation and output preservation; covered by the runtime-linked aggregate tests and CI on the integrated Cranelift runtime).
 - [x] Thread a hidden runtime-context pointer through generated function signatures and forward it across direct calls.
 - [x] Add a sticky context-error recorder so generated functions can report helper failures without changing the current scalar return ABI.
 - [x] Execute generated functions using local Number/Bool arrays against the standalone runtime: creation, copy assignment, length, computed indexing, Bool conditions, direct-call context forwarding, independent repeated activations and sticky out-of-bounds diagnostics (push #1938 and pull_request #1939 passed at HEAD `acb363e`).
@@ -95,7 +95,7 @@ The manifest deliberately leaves undecided:
 - [ ] Add allocation/root stress tests before implementing escaping closures.
 - [ ] Define the standalone runtime ABI for escaping closures and managed function values; retain the existing non-escaping closure lowering in `src/cranelift_functions.rs`.
 
-Do not change memory planning, ownership or escape analysis as part of this phase. Do not connect this runtime to CLI execution until generated code, linking, error paths and semantic parity are validated.
+Do not change memory planning, ownership or escape analysis as part of this phase. Do not connect this runtime to the normal `hl run` path or make it the default for `hl build` until generated code, linking, error paths and semantic parity are validated. The opt-in `hl cranelift-run` command is an experimental Linux x86_64 runner only: it executes native code in the `hl` host process and does not produce a standalone executable per source program.
 
 
 ## Module entrypoint (experimental)
